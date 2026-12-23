@@ -56,6 +56,10 @@ pub enum Error {
     BadRow { row: i32, problem: String },
     #[error("found no column for the {column}")]
     NoColumn { column: &'static str },
+    #[error("the goods of these orders are missing and there are no others: {}", orders.join(", "))]
+    PromisedGoodsMissing { orders: Vec<String> },
+    #[error("pallet {hu} stands on {location} in the system; count that location too")]
+    PalletCountedElsewhere { hu: String, location: String },
     #[error("{problem}")]
     NotPossible { problem: &'static str },
 }

@@ -1,6 +1,7 @@
 //! REST API. Requests and answers are JSON.
 
 mod auth;
+mod counts;
 mod deliveries;
 mod error;
 mod masters;
@@ -41,6 +42,7 @@ fn created<T>(value: T) -> Created<T> {
 pub fn router(db: Db, admin_token: &str) -> Router {
     Router::new()
         .route("/health", get(health))
+        .merge(counts::routes())
         .merge(deliveries::routes())
         .merge(masters::routes())
         .merge(orders::routes())

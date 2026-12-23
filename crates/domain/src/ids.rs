@@ -30,4 +30,5 @@ ids!(
     DeliveryId,
     DeliveryLineId,
     WaveId,
+    CountId,
 );

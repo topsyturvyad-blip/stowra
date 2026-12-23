@@ -24,6 +24,7 @@ pub(crate) fn routes() -> Router<App> {
         .route("/v1/orders/{id}/cancel", post(cancel_order))
         .route("/v1/orders/{id}/picks", post(pick))
         .route("/v1/orders/{id}/not-here", post(not_here))
+        .route("/v1/orders/{id}/found", post(found))
         .route("/v1/orders/{id}/serials", post(scan_serials))
         .route("/v1/orders/{id}/serials/{serial}", delete(remove_serial))
         .route("/v1/orders/{id}/issue", post(issue_order))
@@ -118,6 +119,16 @@ async fn not_here(
     Json(body): Json<NotHereRequest>,
 ) -> Answer<OrderView> {
     app.db.not_here(org, order, &body).await?;
+    Ok(axum::Json(app.db.order(org, order).await?))
+}
+
+async fn found(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(order): Path<OrderId>,
+    Json(body): Json<FoundRequest>,
+) -> Answer<OrderView> {
+    app.db.found(org, order, &body).await?;
     Ok(axum::Json(app.db.order(org, order).await?))
 }
 

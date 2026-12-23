@@ -51,6 +51,8 @@ impl IntoResponse for ApiError {
                     Error::InsufficientStock { .. }
                     | Error::NotEnoughStock { .. }
                     | Error::PalletElsewhere
+                    | Error::PalletCountedElsewhere { .. }
+                    | Error::PromisedGoodsMissing { .. }
                     | Error::PartialIssue { .. }
                     | Error::SerialCount { .. }
                     | Error::SerialUsed { .. }

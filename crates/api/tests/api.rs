@@ -372,3 +372,64 @@ async fn a_wave_over_http(_: PgPoolOptions, options: PgConnectOptions) {
     assert_eq!((status, &order["status"]), (200, &json!("cancelled")));
     db.close().await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_count_and_found_goods_over_http(_: PgPoolOptions, options: PgConnectOptions) {
+    let db = Db::connect(options).await.unwrap();
+    let app = router(db.clone(), ADMIN);
+    let org = create(&app, ADMIN, "/v1/organizations", json!({"name": "Demo"})).await;
+    let key = org["api_key"].as_str().unwrap();
+    let other = create(&app, ADMIN, "/v1/organizations", json!({"name": "Other"})).await;
+    let other = other["api_key"].as_str().unwrap();
+    let warehouse = create(&app, key, "/v1/warehouses", json!({"name": "Main"})).await;
+    let in_warehouse = |what: &str| format!("/v1/warehouses/{}/{what}", id(&warehouse));
+    let owner = create(&app, key, "/v1/stock-owners", json!({"name": "Demo Shop"})).await;
+    let locations = in_warehouse("locations");
+    let rack = create(&app, key, &locations, json!({"code": "A-01-00-1"})).await;
+    let shipping = create(&app, key, &locations, json!({"code": "SHIPPING"})).await;
+    let materials = format!("/v1/stock-owners/{}/materials", id(&owner));
+    let lamp = json!({"code": "LAMP", "name": "Lamp"});
+    let lamp = create(&app, key, &materials, lamp).await;
+    let receipt = json!({"stock_owner_id": id(&owner), "material_id": id(&lamp),
+                         "to_location_id": id(&rack), "quantity": 5});
+    create(&app, key, &in_warehouse("receipts"), receipt).await;
+
+    let body = json!({"stock_owner_id": id(&owner)});
+    let count = create(&app, key, &in_warehouse("counts"), body).await;
+    let path = format!("/v1/counts/{}", id(&count));
+    let place = json!({"location_id": id(&rack), "lines": [{"material": "lamp", "quantity": 4}]});
+    let export = format!("{path}/differences.csv");
+    for (path, body) in [
+        (path.clone(), Value::Null),
+        (format!("{path}/places"), place.clone()),
+        (format!("{path}/close"), json!({})),
+        (export.clone(), Value::Null),
+    ] {
+        assert_eq!(call(&app, other, &path, body).await.0, 404);
+    }
+    let (status, counted) = call(&app, key, &format!("{path}/places"), place).await;
+    assert_eq!(
+        (status, &counted["lines"][0]["difference"]),
+        (200, &json!(-1))
+    );
+    assert_eq!(call(&app, key, &export, Value::Null).await.0, 200);
+    let (_, closed) = call(&app, key, &format!("{path}/close"), json!({})).await;
+    assert_eq!(closed["status"], "closed");
+
+    let order = json!({"stock_owner_id": id(&owner), "number": "SO-1", "recipient": "Client",
+        "planned_date": "2030-01-01", "lines": [{"material": "lamp", "quantity": 2}]});
+    let order = create(&app, key, &in_warehouse("orders"), order).await;
+    let path = format!("/v1/orders/{}", id(&order));
+    let body = json!({"reservation_id": id(&order["reservations"][0])});
+    let (_, order) = call(&app, key, &format!("{path}/not-here"), body).await;
+    let found = json!({"reservation_id": id(&order["reservations"][0]), "quantity": 2, "stays": 2,
+        "found_at_location_id": id(&rack), "to_location_id": id(&shipping)});
+    let found_path = format!("{path}/found");
+    assert_eq!(call(&app, other, &found_path, found.clone()).await.0, 404);
+    let (status, order) = call(&app, key, &found_path, found).await;
+    assert_eq!(
+        (status, &order["reservations"][0]["picked"]),
+        (200, &json!(true))
+    );
+    db.close().await;
+}

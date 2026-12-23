@@ -338,19 +338,25 @@ impl Work {
             .execute(&mut *self.tx)
             .await?;
         }
+        self.shrink_reservation(reservation.0, quantity).await?;
+        Ok(carried)
+    }
+
+    /// Takes `quantity` off a reservation; an empty one disappears.
+    pub async fn shrink_reservation(&mut self, id: Uuid, quantity: i64) -> Result<()> {
         let emptied = sqlx::query("DELETE FROM reservation WHERE id = $1 AND quantity = $2")
-            .bind(reservation.0)
+            .bind(id)
             .bind(quantity)
             .execute(&mut *self.tx)
             .await?;
         if emptied.rows_affected() == 0 {
             sqlx::query("UPDATE reservation SET quantity = quantity - $2 WHERE id = $1")
-                .bind(reservation.0)
+                .bind(id)
                 .bind(quantity)
                 .execute(&mut *self.tx)
                 .await?;
         }
-        Ok(carried)
+        Ok(())
     }
 
     /// The lost-stock location of the settings, created when first needed.

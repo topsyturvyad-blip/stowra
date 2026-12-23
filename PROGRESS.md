@@ -39,3 +39,13 @@ Several orders with different recipients collected together, split by order, wav
 - A whole pallet collected for many orders stays whole; a part of one goes on a single new pallet.
 - A wave closes only when everything collected is distributed, and its orders are issued only after that. Uncollected goods stay reserved and can still be picked per order.
 - A cancelled order keeps its number, so importing that number again is still skipped.
+
+## Step 5: lost goods and stock counts
+
+"Found" while picking lost goods; counts per owner with serials, differences, corrections and a CSV of the differences.
+
+- "Found" names where the goods were, how many are picked and how many stay. Together that is never more than what is lost.
+- What the system expects is remembered when a location is counted, not when the count is opened or closed, so work can go on during a count. Closing applies the difference, not the counted number.
+- If a count shows that reserved goods do not exist, their orders get other goods. If there are none, the count does not close and the error names the orders. Nothing is broken silently.
+- A pallet counted on one place while the system has it on another: count both places. The error says which one.
+- Counted serials that were already issued, or received and not seen, are reported. Missing ones are not deleted.

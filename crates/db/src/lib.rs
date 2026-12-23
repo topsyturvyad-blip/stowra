@@ -1,6 +1,7 @@
 //! PostgreSQL storage. Every query runs inside [`Db::begin`], which tells the
 //! database whose data the transaction may touch.
 
+mod counts;
 mod deliveries;
 mod orders;
 mod stock;
@@ -17,10 +18,11 @@ use stowra_domain::{
     Warehouse, WarehouseId, WarehouseSettings,
 };
 
+pub use counts::{CountLineView, CountPlaceView, CountView, CountedLine, CountedPlace, NewCount};
 pub use deliveries::{DeliveryLineView, DeliveryView, PutawayRow, ReceiveLine, ReceiveRequest};
 pub use orders::{
-    IssueLine, IssueRequest, LineView, NotHereRequest, OrderFilter, OrderSummary, OrderView,
-    PickFrom, PickRequest, ReservationView, ScanRequest,
+    FoundRequest, IssueLine, IssueRequest, LineView, NotHereRequest, OrderFilter, OrderSummary,
+    OrderView, PickFrom, PickRequest, ReservationView, ScanRequest,
 };
 pub use stock::{PalletMove, StockFilter, StockRow};
 pub use waves::{

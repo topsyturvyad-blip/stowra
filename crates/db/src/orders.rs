@@ -48,6 +48,22 @@ pub struct NotHereRequest {
     pub reservation_id: ReservationId,
 }
 
+/// Lost goods turned up: some are picked now, some stay where they were found.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoundRequest {
+    pub id: Option<Uuid>,
+    /// A reservation on the lost-stock location.
+    pub reservation_id: ReservationId,
+    pub found_at_location_id: LocationId,
+    /// Pieces taken for the order.
+    pub quantity: i64,
+    /// Pieces left where they were found.
+    pub stays: i64,
+    pub to_location_id: LocationId,
+    pub to_hu: Option<String>,
+}
+
 /// Scanning the same serial again for the same line changes nothing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -342,6 +358,66 @@ impl Db {
         let moved = work.apply(MovementId::new(), &movement).await?;
         for reservation in moved.carried {
             work.reserve_elsewhere(reservation).await?;
+        }
+        work.commit().await
+    }
+
+    /// Picks lost goods from where they were found and books what stays there.
+    /// Together that can be no more than is lost.
+    pub async fn found(
+        &self,
+        org: OrganizationId,
+        order: OrderId,
+        request: &FoundRequest,
+    ) -> Result<()> {
+        let payload = json!({ "found": request, "order": order });
+        let Some((mut work, _)) = self.order_work(org, order, request.id, payload).await? else {
+            return Ok(());
+        };
+        let task = work.open_task(order, request.reservation_id).await?;
+        let lost = work.lost_location().await?;
+        if task.location_id != lost.0 {
+            return Err(DbError::Rule(Error::NotPossible {
+                problem: "these goods are not lost",
+            }));
+        }
+        let picked = Quantity::new(request.quantity)?;
+        let item = task.item(work.owner.id);
+        let (_, line) = work.stock_line(lost, &item).await?;
+        if request.stays < 0 {
+            return Err(DbError::Rule(Error::InvalidQuantity));
+        }
+        let found = picked.get().saturating_add(request.stays);
+        if found > line.on_hand {
+            return Err(DbError::Rule(Error::InsufficientStock {
+                requested: found,
+                available: line.on_hand,
+            }));
+        }
+        let action = Action::Pick {
+            from: lost,
+            to: request.to_location_id,
+            reservation: request.reservation_id,
+        };
+        let movement = Movement::new(item.clone(), picked, action)?
+            .onto(request.to_hu.as_deref().unwrap_or_default())?;
+        let moved = work.apply(MovementId::new(), &movement).await?;
+        let found_at = request.found_at_location_id;
+        for reservation in moved.carried {
+            // If not issued, the goods return there and not to the lost ones.
+            sqlx::query("UPDATE reservation SET picked_from_location_id = $2 WHERE id = $1")
+                .bind(reservation.0)
+                .bind(found_at.0)
+                .execute(&mut *work.tx)
+                .await?;
+        }
+        if request.stays > 0 {
+            let action = Action::Move {
+                from: lost,
+                to: found_at,
+            };
+            let movement = Movement::new(item, Quantity::new(request.stays)?, action)?;
+            work.apply(MovementId::new(), &movement).await?;
         }
         work.commit().await
     }
@@ -802,7 +878,7 @@ impl Work {
 
     /// Stock lines and pieces chosen by the owner's settings, or how many
     /// suitable pieces there are when they are too few.
-    async fn find_goods(
+    pub async fn find_goods(
         &mut self,
         material: MaterialId,
         wanted: i64,
