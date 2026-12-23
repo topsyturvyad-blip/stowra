@@ -48,9 +48,11 @@ ALTER TABLE serial
     ADD FOREIGN KEY (organization_id, delivery_line_id) REFERENCES delivery_line,
     ADD FOREIGN KEY (organization_id, material_id) REFERENCES material;
 ALTER TABLE serial NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE order_line NO FORCE ROW LEVEL SECURITY;
 UPDATE serial s SET material_id = l.material_id FROM order_line l
 WHERE l.organization_id = s.organization_id AND l.id = s.order_line_id;
 ALTER TABLE serial FORCE ROW LEVEL SECURITY;
+ALTER TABLE order_line FORCE ROW LEVEL SECURITY;
 ALTER TABLE serial ALTER COLUMN material_id SET NOT NULL;
 CREATE INDEX ON serial (organization_id, delivery_line_id) WHERE delivery_line_id IS NOT NULL;
 

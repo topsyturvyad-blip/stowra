@@ -122,3 +122,7 @@ Eight operators at once with goods of the same stock owner: 241 receipts per sec
 - The cache of the stock is the `stock` table. The database itself updates it in the same transaction as the ledger, so there is no moment in which they differ. `GET /v1/stock-check` adds up the whole ledger and compares; a test changes the stock by hand and expects it to be found.
 - Found by measuring and fixed: empty stock lines stayed forever, so the receiving zone got slower with every pallet that ever passed it; the search for goods used a slow index (131 ms instead of 45); the monthly report compared every record with every other (9 s instead of 0.8).
 - The million is loaded without the stock trigger and the stock added up once at the end, because row by row it takes several minutes. All measured operations use the trigger.
+
+## Final review
+
+- Upgrading a database from step 2 with scanned serial numbers failed: migration 0003 could not see the order lines it needed. Fixed in the migration itself, because no real database existed yet. **From the first live database on, a published migration is never edited again; only new ones are added.** `upgrade.rs` now upgrades an old database with data on every run.
