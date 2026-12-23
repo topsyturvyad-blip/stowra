@@ -24,12 +24,11 @@ impl Item {
         batch: &str,
         expiry: Option<NaiveDate>,
     ) -> Result<Self, Error> {
-        let upper = |s: Option<String>| s.map(|s| s.to_uppercase());
         Ok(Self {
             stock_owner_id,
             material_id,
-            hu: upper(text::optional("hu", hu)?),
-            batch: upper(text::optional("batch", batch)?),
+            hu: text::optional_upper("hu", hu)?,
+            batch: text::optional_upper("batch", batch)?,
             expiry,
         })
     }

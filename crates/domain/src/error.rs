@@ -24,4 +24,56 @@ pub enum Error {
     SameLocation,
     #[error("requested {requested}, but only {available} available")]
     InsufficientStock { requested: i64, available: i64 },
+    #[error("not enough stock: {}", list(lines))]
+    NotEnoughStock { lines: Vec<Shortage> },
+    #[error("line {line}: this stock owner has no material {material}")]
+    UnknownMaterial { line: i32, material: String },
+    #[error("this order needs exactly the batch it names")]
+    WrongBatch,
+    #[error("these goods are past their expiry date")]
+    Expired,
+    #[error("a pallet can be in one place only")]
+    PalletElsewhere,
+    #[error(
+        "line {line}: {issued} of {ordered} picked, and this stock owner allows no partial issue"
+    )]
+    PartialIssue {
+        line: i32,
+        ordered: i64,
+        issued: i64,
+    },
+    #[error("line {line}: {serials} serial numbers scanned for {issued} pieces")]
+    SerialCount {
+        line: i32,
+        issued: i64,
+        serials: i64,
+    },
+    #[error("serial number {serial} is already used")]
+    SerialUsed { serial: String },
+    #[error("this stock owner's serial numbers are scanned by somebody else")]
+    WrongScanner,
+    #[error("{problem}")]
+    NotPossible { problem: &'static str },
+}
+
+/// An order line the warehouse cannot serve.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Shortage {
+    pub line: i32,
+    pub material: String,
+    pub batch: Option<String>,
+    pub requested: i64,
+    pub available: i64,
+}
+
+fn list(lines: &[Shortage]) -> String {
+    let line = |s: &Shortage| {
+        let batch = s.batch.as_ref().map(|b| format!(" batch {b}"));
+        let batch = batch.unwrap_or_default();
+        format!(
+            "line {} {}{batch}: requested {}, available {}",
+            s.line, s.material, s.requested, s.available
+        )
+    };
+    lines.iter().map(line).collect::<Vec<_>>().join("; ")
 }

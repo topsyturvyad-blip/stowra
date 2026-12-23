@@ -25,4 +25,6 @@ ids!(
     MaterialId,
     MovementId,
     ReservationId,
+    OrderId,
+    OrderLineId,
 );
