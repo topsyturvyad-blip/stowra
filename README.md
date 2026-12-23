@@ -47,12 +47,32 @@ Send `Authorization: Bearer <token>`: the admin token to create an organization,
 | `POST /v1/warehouses/{id}/locations` | `code` |
 | `POST /v1/stock-owners/{id}/materials` | `code`, `name` |
 | `POST /v1/warehouses/{id}/receipts` | `stock_owner_id`, `material_id`, `to_location_id`, `quantity`, `hu`?, `batch`?, `expiry`?, `id`? |
-| `POST /v1/warehouses/{id}/moves` | the same plus `from_location_id` |
+| `POST /v1/warehouses/{id}/moves` | the same plus `from_location_id`, `to_hu`? |
+| `POST /v1/warehouses/{id}/pallet-moves` | `stock_owner_id`, `hu`, `to_location_id`, `id`? |
+| `POST /v1/warehouses/{id}/corrections` | `stock_owner_id`, `material_id`, `location_id`, `change` (+/-), `reason`, `hu`?, `batch`?, `expiry`?, `id`? |
+| `POST /v1/warehouses/{id}/orders` | `stock_owner_id`, `number`, `recipient`, `planned_date`, `lines`: [`material` (code), `quantity`, `batch`?] |
+| `GET /v1/orders/{id}` | |
+| `POST /v1/orders/{id}/release` | |
+| `POST /v1/orders/{id}/picks` | `reservation_id`, `quantity`, `to_location_id`, `to_hu`?, `from`? {`location_id`, `hu`?, `batch`?, `expiry`?}, `id`? |
+| `POST /v1/orders/{id}/not-here` | `reservation_id`, `id`? |
+| `POST /v1/orders/{id}/serials` | `order_line_id`, `scanned_by` (`operator` or `admin`), `serials` |
+| `DELETE /v1/orders/{id}/serials/{serial}` | |
+| `POST /v1/orders/{id}/issue` | `{}` for everything picked, or `lines`: [`order_line_id`, `quantity`]; `id`? |
 | `GET /v1/locations/{id}/stock` | |
 | `GET /v1/materials/{id}/stock` | |
 
-Send your own UUID as the `id` of a receipt or move, and it is safe to repeat the request after a lost connection.
+Send your own UUID as `id` where there is one, and it is safe to repeat the request after a lost connection.
 Errors look like `{"code": "insufficient_stock", "message": "...", "requested": 11, "available": 10}`.
+
+## How an order goes out
+
+1. **Import** saves the order; a number the owner already used is skipped (`200` with the existing order instead of `201`). With `reserve_at: order_import` the goods are reserved at once, otherwise on **release**. If anything is short, nothing is reserved and the answer lists every short line.
+2. The owner's `pick_strategy` chooses the goods: each rule, in order, narrows the choice, and one that fits nothing is skipped. With FEFO the earliest expiry comes first, expired goods are never reserved, and lost stock is the last resort.
+3. **Pick** puts the goods down on the location you name. `from` says that the operator took other, unpromised goods.
+4. **Not here** sends all stock the system still expects there to the lost-stock location, and every reservation on it looks elsewhere.
+5. **Issue** closes the order. Picked goods that are not issued return to where they came from; issuing less than ordered needs `partial_issue`.
+
+A pallet is in one place only. Goods taken off it become loose, or get a new numbered pallet when the owner's `pallets` is `required`.
 
 ## How stock stays right
 
