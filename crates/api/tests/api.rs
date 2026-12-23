@@ -15,8 +15,13 @@ const ADMIN: &str = "test-admin-token";
 
 /// Sends a request; a `null` body means GET.
 async fn call(app: &Router, token: &str, path: &str, body: Value) -> (u16, Value) {
+    let method = if body.is_null() { "GET" } else { "POST" };
+    send(app, token, method, path, body).await
+}
+
+async fn send(app: &Router, token: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
     let request = Request::builder()
-        .method(if body.is_null() { "GET" } else { "POST" })
+        .method(method)
         .uri(path)
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .header(header::CONTENT_TYPE, "application/json")
@@ -431,5 +436,90 @@ async fn a_count_and_found_goods_over_http(_: PgPoolOptions, options: PgConnectO
         (status, &order["reservations"][0]["picked"]),
         (200, &json!(true))
     );
+    db.close().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn settings_steps_and_papers_over_http(_: PgPoolOptions, options: PgConnectOptions) {
+    let db = Db::connect(options).await.unwrap();
+    let app = router(db.clone(), ADMIN);
+    let org = create(&app, ADMIN, "/v1/organizations", json!({"name": "Demo"})).await;
+    let key = org["api_key"].as_str().unwrap();
+    let other = create(&app, ADMIN, "/v1/organizations", json!({"name": "Other"})).await;
+    let other = other["api_key"].as_str().unwrap();
+    let warehouse = create(&app, key, "/v1/warehouses", json!({"name": "Main"})).await;
+    let in_warehouse = |what: &str| format!("/v1/warehouses/{}/{what}", id(&warehouse));
+    let owner = create(&app, key, "/v1/stock-owners", json!({"name": "Demo Shop"})).await;
+    let of_owner = |what: &str| format!("/v1/stock-owners/{}/{what}", id(&owner));
+    let locations = in_warehouse("locations");
+    let rack = create(&app, key, &locations, json!({"code": "A-01-00-1"})).await;
+    let lamp = json!({"code": "LAMP", "name": "Lamp"});
+    let lamp = create(&app, key, &of_owner("materials"), lamp).await;
+    let units = format!("/v1/materials/{}/units", id(&lamp));
+
+    let new_owner = json!({"units": "packs", "labels": true, "process": {"packing": true}});
+    let new_layout = json!({"location_entry": "barcode"});
+    let changes = [
+        (of_owner("settings"), new_owner),
+        (units, json!([{"code": "box", "pieces": 6}])),
+        (in_warehouse("settings"), new_layout),
+    ];
+    for (path, body) in &changes {
+        let stranger = send(&app, other, "PUT", path, body.clone()).await;
+        assert_eq!(stranger.0, 404, "{path}");
+        let (status, answer) = send(&app, key, "PUT", path, body.clone()).await;
+        assert_eq!(status, 200, "{path}: {answer}");
+    }
+    let find = in_warehouse("locations/find");
+    let typed = json!({"code": "a-01-00-1", "scanned": false});
+    assert_eq!(call(&app, key, &find, typed).await.0, 409);
+    let scanned = json!({"code": "a-01-00-1", "scanned": true});
+    let (_, found) = call(&app, key, &find, scanned).await;
+    assert_eq!(found["id"], rack["id"]);
+    for (path, field, value) in [
+        ("/v1/warehouses".into(), "name", "Main"),
+        ("/v1/stock-owners".into(), "name", "Demo Shop"),
+        (in_warehouse("locations?limit=5"), "code", "A-01-00-1"),
+        (of_owner("materials?after=KETTLE"), "code", "LAMP"),
+    ] {
+        let (status, rows) = call(&app, key, &path, Value::Null).await;
+        assert_eq!((status, &rows[0][field]), (200, &json!(value)), "{path}");
+        let (_, rows) = call(&app, other, &path, Value::Null).await;
+        assert!(rows.get(0).is_none(), "{path} shows another organization");
+    }
+
+    let receipt = json!({"stock_owner_id": id(&owner), "material_id": id(&lamp), "hu": "P1",
+                         "to_location_id": id(&rack), "quantity": 12});
+    create(&app, key, &in_warehouse("receipts"), receipt).await;
+    let size = json!({"stock_owner_id": id(&owner), "hu": "P1", "size": "EUR"});
+    let sizes = in_warehouse("pallet-sizes");
+    assert_eq!(send(&app, key, "PUT", &sizes, size).await.0, 204);
+    let order = json!({"stock_owner_id": id(&owner), "number": "SO-1", "recipient": "Client",
+        "planned_date": "2030-01-01",
+        "lines": [{"material": "lamp", "quantity": 2, "unit": "box"}]});
+    let order = create(&app, key, &in_warehouse("orders"), order).await;
+    let task = &order["reservations"][0];
+    assert_eq!(task["packs"], json!([{"count": 2, "unit": "BOX"}]));
+    let path = |what: &str| format!("/v1/orders/{}/{what}", id(&order));
+    let pick = json!({"reservation_id": id(task), "quantity": 12, "to_location_id": id(&rack),
+                      "to_hu": "OUT-1"});
+    let (_, order) = call(&app, key, &path("picks"), pick).await;
+    assert_eq!(order["next_step"], "packing");
+    let step = json!({"step": "packing"});
+    assert_eq!(call(&app, other, &path("steps"), step.clone()).await.0, 404);
+    assert_eq!(call(&app, key, &path("steps"), step.clone()).await.0, 200);
+    let undo = path("steps/packing");
+    let (_, undone) = send(&app, key, "DELETE", &undo, Value::Null).await;
+    assert_eq!(undone["steps"], json!([]));
+    call(&app, key, &path("steps"), step).await;
+    assert_eq!(call(&app, key, &path("issue"), json!({})).await.0, 200);
+    for (paper, quantity) in [
+        ("labels", "/0/goods/0/quantity"),
+        ("delivery-note", "/lines/0/delivered"),
+    ] {
+        assert_eq!(call(&app, other, &path(paper), Value::Null).await.0, 404);
+        let (_, paper) = call(&app, key, &path(paper), Value::Null).await;
+        assert_eq!(paper.pointer(quantity), Some(&json!(12)));
+    }
     db.close().await;
 }

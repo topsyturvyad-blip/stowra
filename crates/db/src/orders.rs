@@ -3,16 +3,17 @@ use std::collections::HashMap;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, types::Json};
 use stowra_domain::{
     Action, Candidate, Error, Item, LocationId, LocationKind, MaterialId, Movement, MovementId,
-    Order, OrderId, OrderLineId, OrderStatus, OrganizationId, Quantity, ReservationId, ReserveAt,
-    Role, Shortage, StockOwnerId, WarehouseId, clean_serial,
+    Order, OrderId, OrderLineId, OrderStatus, OrganizationId, Packs, PickingMode, Quantity,
+    ReservationId, ReserveAt, Role, Shortage, Step, StockOwnerId, Unit, WarehouseId, clean_note,
+    clean_serial, in_pieces,
 };
 use uuid::Uuid;
 
 use crate::{
-    Db, DbError, Result,
+    Db, DbError, Result, load_stock_owner,
     work::{Becomes, Work},
 };
 
@@ -98,6 +99,10 @@ pub struct OrderView {
     pub recipient: String,
     pub planned_date: NaiveDate,
     pub status: OrderStatus,
+    /// Steps between picking and issue that are done.
+    pub steps: Vec<StepView>,
+    /// The step to do next; none when the goods may be issued.
+    pub next_step: Option<Step>,
     pub lines: Vec<LineView>,
     /// What to take from where, and what is already picked.
     pub reservations: Vec<ReservationView>,
@@ -125,7 +130,29 @@ pub struct ReservationView {
     pub batch: Option<String>,
     pub expiry: Option<NaiveDate>,
     pub quantity: i64,
+    /// The same quantity in the material's units, for owners that use packs.
+    #[sqlx(skip)]
+    pub packs: Vec<Packs>,
     pub picked: bool,
+    #[serde(skip)]
+    #[sqlx(json)]
+    units: Vec<Unit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+pub struct StepView {
+    pub step: String,
+    pub note: Option<String>,
+    pub done_at: DateTime<Utc>,
+}
+
+/// A step between picking and issue is done.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepRequest {
+    pub step: Step,
+    /// E.g. the courier's tracking number or the number in the other system.
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -228,27 +255,37 @@ impl Db {
         .execute(&mut *work.tx)
         .await?;
         for (number, line) in (1..).zip(&order.lines) {
-            let inserted = sqlx::query(
+            let material: Option<(Uuid, Json<Vec<Unit>>)> = sqlx::query_as(
+                "SELECT id, units FROM material WHERE stock_owner_id = $1 AND code = $2",
+            )
+            .bind(order.stock_owner_id.0)
+            .bind(&line.material_code)
+            .fetch_optional(&mut *work.tx)
+            .await?;
+            let (material, Json(units)) = material.ok_or_else(|| {
+                DbError::Rule(Error::UnknownMaterial {
+                    line: number,
+                    material: line.material_code.clone(),
+                })
+            })?;
+            sqlx::query(
                 "INSERT INTO order_line
                      (organization_id, id, order_id, line, material_id, batch, quantity)
-                 SELECT organization_id, $1, $2, $3, id, $4, $5 FROM material
-                 WHERE stock_owner_id = $6 AND code = $7",
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
             )
+            .bind(org.0)
             .bind(line.id.0)
             .bind(order.id.0)
             .bind(number)
+            .bind(material)
             .bind(&line.batch)
-            .bind(line.quantity.get())
-            .bind(order.stock_owner_id.0)
-            .bind(&line.material_code)
+            .bind(in_pieces(
+                line.quantity.get(),
+                line.unit.as_deref(),
+                &units,
+            )?)
             .execute(&mut *work.tx)
             .await?;
-            if inserted.rows_affected() == 0 {
-                return Err(DbError::Rule(Error::UnknownMaterial {
-                    line: number,
-                    material: line.material_code.clone(),
-                }));
-            }
         }
         if work.owner.settings.reserve_at == ReserveAt::OrderImport {
             work.reserve_order(order.id).await?;
@@ -280,6 +317,7 @@ impl Db {
             return Ok(());
         };
         let quantity = Quantity::new(request.quantity)?;
+        work.check_may_pick(order).await?;
         let task = work.open_task(order, request.reservation_id).await?;
         let mut item = task.item(work.owner.id);
         let mut from = LocationId(task.location_id);
@@ -374,6 +412,7 @@ impl Db {
         let Some((mut work, _)) = self.order_work(org, order, request.id, payload).await? else {
             return Ok(());
         };
+        work.check_may_pick(order).await?;
         let task = work.open_task(order, request.reservation_id).await?;
         let lost = work.lost_location().await?;
         if task.location_id != lost.0 {
@@ -538,17 +577,10 @@ impl Db {
         if status.is_final() {
             return Err(FINISHED);
         }
-        let in_open_wave: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM outbound_order o JOIN wave w ON w.id = o.wave_id
-                            WHERE o.id = $1 AND w.status = 'open')",
-        )
-        .bind(order.0)
-        .fetch_one(&mut *work.tx)
-        .await?;
-        if in_open_wave {
-            return Err(DbError::Rule(Error::NotPossible {
-                problem: "close the wave of this order first",
-            }));
+        work.check_no_open_wave(order).await?;
+        let done = work.steps_done(order).await?;
+        if let Some(step) = work.owner.settings.next_step(&done) {
+            return Err(DbError::Rule(Error::StepMissing { step }));
         }
         let lines: Vec<(Uuid, i32, i64, i64, i64)> = sqlx::query_as(
             "SELECT id, line, quantity,
@@ -613,6 +645,59 @@ impl Db {
             }
         }
         work.set_status(order, "issued").await?;
+        work.commit().await
+    }
+
+    /// Notes that a step between picking and issue is done. Doing it again
+    /// changes nothing.
+    pub async fn do_step(
+        &self,
+        org: OrganizationId,
+        order: OrderId,
+        request: &StepRequest,
+    ) -> Result<()> {
+        let tx = self.begin(org).await?;
+        let (mut work, status) = Work::on_order(tx, org, order).await?;
+        let done = work.steps_done(order).await?;
+        if done.contains(&request.step) {
+            return Ok(());
+        }
+        if status.is_final() {
+            return Err(FINISHED);
+        }
+        work.check_no_open_wave(order).await?;
+        work.owner.settings.check_step(request.step, &done)?;
+        let tasks = tasks(&mut work.tx, order).await?;
+        if !tasks.iter().any(|t| t.picked_from_location_id.is_some()) {
+            return Err(NOT_PICKED);
+        }
+        sqlx::query(
+            "INSERT INTO order_step (organization_id, order_id, step, note)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(org.0)
+        .bind(order.0)
+        .bind(request.step.name())
+        .bind(clean_note(request.note.as_deref())?)
+        .execute(&mut *work.tx)
+        .await?;
+        work.commit().await
+    }
+
+    /// Takes back a step and those done after it, e.g. to pick something more.
+    pub async fn undo_step(&self, org: OrganizationId, order: OrderId, step: Step) -> Result<()> {
+        let tx = self.begin(org).await?;
+        let (mut work, status) = Work::on_order(tx, org, order).await?;
+        if status.is_final() {
+            return Err(FINISHED);
+        }
+        let from_here = Step::ALL.into_iter().filter(|other| *other >= step);
+        let names: Vec<&str> = from_here.map(Step::name).collect();
+        sqlx::query("DELETE FROM order_step WHERE order_id = $1 AND step = ANY ($2)")
+            .bind(order.0)
+            .bind(names)
+            .execute(&mut *work.tx)
+            .await?;
         work.commit().await
     }
 
@@ -692,19 +777,34 @@ impl Db {
         .bind(id.0)
         .fetch_all(&mut *tx)
         .await?;
-        let reservations = sqlx::query_as(
+        let mut reservations: Vec<ReservationView> = sqlx::query_as(
             "SELECT r.id, r.order_line_id, s.location_id, c.code AS location_code, s.hu, s.batch,
-                    s.expiry, r.quantity, r.picked_from_location_id IS NOT NULL AS picked
+                    s.expiry, r.quantity, r.picked_from_location_id IS NOT NULL AS picked, m.units
              FROM reservation r
              JOIN order_line l ON l.organization_id = r.organization_id AND l.id = r.order_line_id
              JOIN stock s ON s.organization_id = r.organization_id AND s.id = r.stock_id
              JOIN location c ON c.organization_id = s.organization_id AND c.id = s.location_id
+             JOIN material m ON m.organization_id = s.organization_id AND m.id = s.material_id
              WHERE l.order_id = $1
              ORDER BY picked, c.code, l.line, s.hu, r.id",
         )
         .bind(id.0)
         .fetch_all(&mut *tx)
         .await?;
+        let settings = load_stock_owner(&mut tx, org, StockOwnerId(owner))
+            .await?
+            .settings;
+        for row in &mut reservations {
+            row.packs = settings.in_packs(row.quantity, &row.units);
+        }
+        let steps: Vec<StepView> = sqlx::query_as(
+            "SELECT step, note, done_at FROM order_step WHERE order_id = $1 ORDER BY done_at",
+        )
+        .bind(id.0)
+        .fetch_all(&mut *tx)
+        .await?;
+        let done: Vec<Step> = steps.iter().filter_map(|s| Step::parse(&s.step)).collect();
+        let status = parse_status(&status);
         Ok(OrderView {
             id,
             warehouse_id: WarehouseId(warehouse),
@@ -712,7 +812,9 @@ impl Db {
             number,
             recipient,
             planned_date,
-            status: parse_status(&status),
+            status,
+            next_step: settings.next_step(&done).filter(|_| !status.is_final()),
+            steps,
             lines,
             reservations,
         })
@@ -736,7 +838,11 @@ const FINISHED: DbError = DbError::Rule(Error::NotPossible {
     problem: "this order is already issued or cancelled",
 });
 
-fn parse_status(status: &str) -> OrderStatus {
+pub(crate) const NOT_PICKED: DbError = DbError::Rule(Error::NotPossible {
+    problem: "nothing of this order is picked yet",
+});
+
+pub(crate) fn parse_status(status: &str) -> OrderStatus {
     match status {
         "new" => OrderStatus::New,
         "reserved" => OrderStatus::Reserved,
@@ -780,6 +886,52 @@ impl Work {
             .fetch_one(&mut *work.tx)
             .await?;
         Ok((work, parse_status(&status)))
+    }
+
+    async fn steps_done(&mut self, order: OrderId) -> Result<Vec<Step>> {
+        let names: Vec<String> =
+            sqlx::query_scalar("SELECT step FROM order_step WHERE order_id = $1")
+                .bind(order.0)
+                .fetch_all(&mut *self.tx)
+                .await?;
+        Ok(names.iter().filter_map(|name| Step::parse(name)).collect())
+    }
+
+    async fn check_no_open_wave(&mut self, order: OrderId) -> Result<()> {
+        let in_open_wave: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM outbound_order o JOIN wave w ON w.id = o.wave_id
+                            WHERE o.id = $1 AND w.status = 'open')",
+        )
+        .bind(order.0)
+        .fetch_one(&mut *self.tx)
+        .await?;
+        if in_open_wave {
+            return Err(DbError::Rule(Error::NotPossible {
+                problem: "close the wave of this order first",
+            }));
+        }
+        Ok(())
+    }
+
+    /// May goods be picked for this order by itself?
+    async fn check_may_pick(&mut self, order: OrderId) -> Result<()> {
+        if !self.steps_done(order).await?.is_empty() {
+            return Err(DbError::Rule(Error::NotPossible {
+                problem: "this order is already being packed or loaded; undo that first",
+            }));
+        }
+        let waves_only = self.owner.settings.process.picking == PickingMode::Wave;
+        let wave: Option<Uuid> =
+            sqlx::query_scalar("SELECT wave_id FROM outbound_order WHERE id = $1")
+                .bind(order.0)
+                .fetch_one(&mut *self.tx)
+                .await?;
+        if waves_only && wave.is_none() {
+            return Err(DbError::Rule(Error::NotPossible {
+                problem: "this stock owner's orders are picked in waves only",
+            }));
+        }
+        Ok(())
     }
 
     async fn set_status(&mut self, order: OrderId, status: &str) -> Result<()> {

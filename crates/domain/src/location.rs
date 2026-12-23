@@ -96,6 +96,17 @@ impl LocationTemplate {
         })
     }
 
+    /// The code of the same shelf's place number `position`.
+    pub fn at_position(&self, code: &str, position: u32) -> String {
+        let mut values: Vec<String> = code.split(self.separator).map(str::to_owned).collect();
+        for (value, segment) in values.iter_mut().zip(&self.segments) {
+            if segment.part == Part::Position {
+                *value = format!("{position:0width$}", width = segment.width);
+            }
+        }
+        values.join(&self.separator.to_string())
+    }
+
     /// `code` must already be trimmed and upper case.
     fn parse(&self, code: &str) -> Result<LocationParts, String> {
         let values: Vec<&str> = code.split(self.separator).collect();
@@ -268,6 +279,12 @@ mod tests {
             problem(&settings, bad);
         }
         assert!(settings.resolve("  ").is_err());
+    }
+
+    #[test]
+    fn neighbouring_places() {
+        let template = LocationTemplate::default();
+        assert_eq!(template.at_position("A-01-00-1", 2), "A-01-00-2");
     }
 
     #[test]

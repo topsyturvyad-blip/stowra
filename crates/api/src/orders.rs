@@ -27,6 +27,10 @@ pub(crate) fn routes() -> Router<App> {
         .route("/v1/orders/{id}/found", post(found))
         .route("/v1/orders/{id}/serials", post(scan_serials))
         .route("/v1/orders/{id}/serials/{serial}", delete(remove_serial))
+        .route("/v1/orders/{id}/steps", post(do_step))
+        .route("/v1/orders/{id}/steps/{step}", delete(undo_step))
+        .route("/v1/orders/{id}/labels", get(labels))
+        .route("/v1/orders/{id}/delivery-note", get(delivery_note))
         .route("/v1/orders/{id}/issue", post(issue_order))
 }
 
@@ -73,6 +77,41 @@ async fn get_order(
     Path(order): Path<OrderId>,
 ) -> Answer<OrderView> {
     Ok(axum::Json(app.db.order(org, order).await?))
+}
+
+async fn do_step(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(order): Path<OrderId>,
+    Json(body): Json<StepRequest>,
+) -> Answer<OrderView> {
+    app.db.do_step(org, order, &body).await?;
+    Ok(axum::Json(app.db.order(org, order).await?))
+}
+
+async fn undo_step(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path((order, step)): Path<(OrderId, Step)>,
+) -> Answer<OrderView> {
+    app.db.undo_step(org, order, step).await?;
+    Ok(axum::Json(app.db.order(org, order).await?))
+}
+
+async fn labels(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(order): Path<OrderId>,
+) -> Answer<Vec<Label>> {
+    Ok(axum::Json(app.db.labels(org, order).await?))
+}
+
+async fn delivery_note(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(order): Path<OrderId>,
+) -> Answer<DeliveryNote> {
+    Ok(axum::Json(app.db.delivery_note(org, order).await?))
 }
 
 async fn list_orders(

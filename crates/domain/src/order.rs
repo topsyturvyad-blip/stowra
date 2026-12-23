@@ -25,15 +25,19 @@ pub struct OrderLine {
     pub material_code: String,
     pub batch: Option<String>,
     pub quantity: Quantity,
+    /// What `quantity` counts; `None` for pieces.
+    pub unit: Option<String>,
 }
 
 /// An order line as typed or sent by another system.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewOrderLine {
     pub material: String,
     pub batch: Option<String>,
     pub quantity: i64,
+    /// One of the material's units; pieces if omitted.
+    pub unit: Option<String>,
 }
 
 impl Order {
@@ -58,6 +62,7 @@ impl Order {
                 material_code: owner.settings.material_code.normalize(&line.material)?,
                 batch,
                 quantity: Quantity::new(line.quantity)?,
+                unit: owner.settings.clean_unit(line.unit.as_deref())?,
             })
         };
         Ok(Self {
@@ -96,6 +101,10 @@ impl OrderStatus {
 pub enum Role {
     Operator,
     Admin,
+}
+
+pub fn clean_note(note: Option<&str>) -> Result<Option<String>, Error> {
+    text::optional("note", note.unwrap_or_default())
 }
 
 pub fn clean_serial(serial: &str) -> Result<String, Error> {
@@ -170,6 +179,7 @@ mod tests {
             material: "chair-1".into(),
             batch: Some(" ".into()),
             quantity: 2,
+            unit: None,
         };
         let good = order(std::slice::from_ref(&line)).unwrap();
         assert_eq!(

@@ -29,6 +29,8 @@ pub struct DeliveryLine {
     pub expiry: Option<NaiveDate>,
     pub hu: Option<String>,
     pub quantity: i64,
+    /// What `quantity` counts; `None` for pieces.
+    pub unit: Option<String>,
     pub serials: Vec<String>,
 }
 
@@ -43,6 +45,8 @@ pub struct NewDeliveryLine {
     pub hu: Option<String>,
     /// May be left out when serials are listed: one piece each.
     pub quantity: Option<i64>,
+    /// One of the material's units; pieces if omitted.
+    pub unit: Option<String>,
     pub serials: Vec<String>,
 }
 
@@ -59,6 +63,10 @@ impl DeliveryLine {
             .iter()
             .map(|serial| crate::clean_serial(serial))
             .collect::<Result<_, _>>()?;
+        let unit = settings.clean_unit(line.unit.as_deref())?;
+        if unit.is_some() && line.quantity.is_none() {
+            return Err(Error::Required { field: "quantity" });
+        }
         let quantity = line.quantity.unwrap_or(serials.len() as i64);
         let parsed = Self {
             id: DeliveryLineId::new(),
@@ -68,6 +76,7 @@ impl DeliveryLine {
             expiry: line.expiry,
             hu: field("hu", &line.hu)?,
             quantity: crate::Quantity::new(quantity)?.get(),
+            unit,
             serials,
         };
         for (field, given, used) in [
@@ -100,8 +109,9 @@ impl DeliveryLine {
     }
 
     fn same_goods(&self, other: &Self) -> bool {
-        (&self.material_code, &self.batch, self.expiry, &self.hu)
-            == (&other.material_code, &other.batch, other.expiry, &other.hu)
+        (&self.material_code, &self.batch, self.expiry)
+            == (&other.material_code, &other.batch, other.expiry)
+            && (&self.hu, &self.unit) == (&other.hu, &other.unit)
     }
 }
 
@@ -133,7 +143,9 @@ impl Delivery {
         if lines.is_empty() {
             return Err(Error::Required { field: "lines" });
         }
-        for (number, line) in (1..).zip(&lines) {
+        // Quantities in packs are checked once the packs are known.
+        let in_pieces = (1..).zip(&lines).filter(|(_, line)| line.unit.is_none());
+        for (number, line) in in_pieces {
             if line.serials.len() as i64 > line.quantity {
                 return Err(Error::SerialCount {
                     line: number,

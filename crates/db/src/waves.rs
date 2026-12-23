@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stowra_domain::{
     Action, Error, Item, LocationId, MaterialId, Movement, MovementId, OrderId, OrganizationId,
-    Quantity, ReservationId, StockOwnerId, WarehouseId, WaveId,
+    PickingMode, Quantity, ReservationId, StockOwnerId, WarehouseId, WaveId,
 };
 use uuid::Uuid;
 
@@ -110,6 +110,9 @@ impl Db {
             return Ok(id);
         };
         let mut work = Work::start(tx, org, warehouse, new.stock_owner_id).await?;
+        if work.owner.settings.process.picking == PickingMode::Order {
+            return Err(DbError::Rule(Error::NotUsed { field: "wave" }));
+        }
         if new.order_ids.is_empty() {
             return Err(DbError::Rule(Error::Required { field: "order_ids" }));
         }
@@ -201,10 +204,19 @@ impl Db {
                 break;
             }
             left -= taken;
-            let action = Action::Collect {
-                from,
-                to,
-                reservation: ReservationId(reservation),
+            let reservation = ReservationId(reservation);
+            let action = if work.owner.settings.process.distribution {
+                Action::Collect {
+                    from,
+                    to,
+                    reservation,
+                }
+            } else {
+                Action::Pick {
+                    from,
+                    to,
+                    reservation,
+                }
             };
             let movement = Movement::new(item.clone(), Quantity::new(taken)?, action)?.onto(&hu)?;
             work.apply(MovementId::new(), &movement).await?;

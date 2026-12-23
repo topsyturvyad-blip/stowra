@@ -31,9 +31,18 @@ impl Demo {
     }
 
     pub async fn with(db: &Db, settings: StockOwnerSettings) -> Self {
+        Self::in_warehouse(db, settings, WarehouseSettings::default()).await
+    }
+
+    /// Locations the warehouse settings do not allow are left out.
+    pub async fn in_warehouse(
+        db: &Db,
+        settings: StockOwnerSettings,
+        layout: WarehouseSettings,
+    ) -> Self {
         let org = Organization::new("Demo Logistics").unwrap();
         db.create_organization(&org, "secret").await.unwrap();
-        let warehouse = Warehouse::new(org.id, "Main", WarehouseSettings::default()).unwrap();
+        let warehouse = Warehouse::new(org.id, "Main", layout).unwrap();
         db.create_warehouse(&warehouse).await.unwrap();
         let owner = StockOwner::new(org.id, "Demo Shop", settings).unwrap();
         db.create_stock_owner(&owner).await.unwrap();
@@ -46,11 +55,12 @@ impl Demo {
             "SHIPPING",
             "RECEIVING",
         ]
-        .map(|code| Location::new(&warehouse, code).unwrap());
-        for place in &places {
+        .map(|code| Location::new(&warehouse, code).ok());
+        for place in places.iter().flatten() {
             db.create_location(place).await.unwrap();
         }
-        let [a, b, c, shipping, receiving] = places.map(|place| place.id);
+        let [a, b, c, shipping, receiving] =
+            places.map(|place| place.map_or_else(LocationId::new, |place| place.id));
         Self {
             db: db.clone(),
             org: org.id,
@@ -63,6 +73,14 @@ impl Demo {
             item: Item::new(owner.id, material.id, "", "", None).unwrap(),
             owner,
         }
+    }
+
+    /// One more location.
+    pub async fn place(&self, code: &str) -> Result<LocationId, DbError> {
+        let warehouse = self.db.warehouse(self.org, self.warehouse).await?;
+        let place = Location::new(&warehouse, code)?;
+        self.db.create_location(&place).await?;
+        Ok(place.id)
     }
 
     pub async fn post(&self, quantity: i64, action: Action) -> Result<(), DbError> {
@@ -130,6 +148,7 @@ impl Demo {
             material: "Chair-1".into(),
             batch: batch.map(Into::into),
             quantity,
+            unit: None,
         };
         self.order_lines(number, &[line]).await
     }

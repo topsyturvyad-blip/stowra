@@ -2,9 +2,9 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use stowra_domain::{
-    Action, ArriveOn, Item, Location, LocationId, Movement, MovementId, OrderLineId,
-    OrganizationId, Reservation, ReservationId, StockLine, StockOwner, StockOwnerId, Warehouse,
-    WarehouseId,
+    Action, ArriveOn, Error, Item, Location, LocationId, LocationKind, Movement, MovementId,
+    OrderLineId, OrganizationId, Reservation, ReservationId, ResolvedLocation, StockLine,
+    StockOwner, StockOwnerId, Warehouse, WarehouseId,
 };
 use uuid::Uuid;
 
@@ -110,6 +110,9 @@ impl Work {
             None => StockLine::default(),
         };
         let leaving = movement.leave(&source)?;
+        if let Some(to) = to {
+            self.check_place(to, movement).await?;
+        }
         let to_hu = match (from, to) {
             (_, None) => None,
             (None, Some(_)) => item.hu.clone(),
@@ -184,6 +187,88 @@ impl Work {
             }
         }
         Ok(Moved { to_hu, carried })
+    }
+
+    /// Is `to` still a place of this warehouse, and is it free? A wide pallet
+    /// also takes the next places on the shelf.
+    async fn check_place(&mut self, to: LocationId, movement: &Movement) -> Result<()> {
+        let code: Option<String> =
+            sqlx::query_scalar("SELECT code FROM location WHERE id = $1 AND warehouse_id = $2")
+                .bind(to.0)
+                .bind(self.warehouse.id.0)
+                .fetch_optional(&mut *self.tx)
+                .await?;
+        let code = code.ok_or(DbError::NotFound("location"))?;
+        let place = self.warehouse.settings.resolve(&code)?;
+        if matches!(movement.action, Action::Receipt { .. })
+            && !self.owner.settings.process.putaway
+            && place.kind == LocationKind::Receiving
+        {
+            return Err(DbError::Rule(Error::NotPossible {
+                problem: "this stock owner has no putaway, so receive onto the final place",
+            }));
+        }
+        let hu = movement.to_hu.as_deref().or(movement.item.hu.as_deref());
+        self.check_neighbours(&place, hu).await
+    }
+
+    pub async fn check_neighbours(
+        &mut self,
+        place: &ResolvedLocation,
+        hu: Option<&str>,
+    ) -> Result<()> {
+        let sizes = self.warehouse.settings.pallet_sizes.iter();
+        let widest = sizes.map(|size| size.places).max().unwrap_or(1);
+        let position = place.parts.as_ref().and_then(|parts| parts.position);
+        let Some(position) = position.filter(|_| widest > 1) else {
+            return Ok(());
+        };
+        // Pallets of two owners may be put side by side at the same moment.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))")
+            .bind(self.warehouse.id.0.to_string())
+            .execute(&mut *self.tx)
+            .await?;
+        let size: Option<String> =
+            sqlx::query_scalar("SELECT size FROM pallet WHERE stock_owner_id = $1 AND hu = $2")
+                .bind(self.owner.id.0)
+                .bind(hu)
+                .fetch_optional(&mut *self.tx)
+                .await?;
+        let settings = &self.warehouse.settings;
+        let last = position + settings.places_of(size.as_deref()) - 1;
+        let code_of = |p| settings.location_template.at_position(&place.code, p);
+        for p in position + 1..=last {
+            settings.resolve(&code_of(p))?;
+        }
+        let around: Vec<(u32, String)> = (position.saturating_sub(widest - 1).max(1)..=last)
+            .filter(|p| *p != position)
+            .map(|p| (p, code_of(p)))
+            .collect();
+        let codes: Vec<&str> = around.iter().map(|(_, code)| code.as_str()).collect();
+        let standing: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT DISTINCT c.code, p.size
+             FROM location c
+             JOIN stock s ON s.organization_id = c.organization_id AND s.location_id = c.id
+             LEFT JOIN pallet p ON p.organization_id = s.organization_id
+                               AND p.stock_owner_id = s.stock_owner_id AND p.hu = s.hu
+             WHERE c.warehouse_id = $1 AND c.code = ANY ($2) AND s.quantity > 0
+               AND (s.stock_owner_id, s.hu) IS DISTINCT FROM ($3, $4)",
+        )
+        .bind(self.warehouse.id.0)
+        .bind(&codes)
+        .bind(self.owner.id.0)
+        .bind(hu)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        for (location, size) in standing {
+            let first = around.iter().find(|(_, code)| *code == location);
+            let first = first.map_or(0, |(p, _)| *p);
+            let places = self.warehouse.settings.places_of(size.as_deref());
+            if first <= last && position < first + places {
+                return Err(DbError::Rule(Error::PlaceTaken { location }));
+            }
+        }
+        Ok(())
     }
 
     /// The pallet these goods will arrive on.

@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+use crate::Step;
+
 /// A broken business rule. Serializes to a stable `code` plus details, so that
 /// clients can show the message in their own language.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
@@ -28,6 +30,12 @@ pub enum Error {
     NotEnoughStock { lines: Vec<Shortage> },
     #[error("line {line}: this stock owner has no material {material}")]
     UnknownMaterial { line: i32, material: String },
+    #[error("the material has no unit {unit}")]
+    UnknownUnit { unit: String },
+    #[error("{} comes first", step.name())]
+    StepMissing { step: Step },
+    #[error("place {location} is taken by a pallet standing there")]
+    PlaceTaken { location: String },
     #[error("this order needs exactly the batch it names")]
     WrongBatch,
     #[error("these goods are past their expiry date")]

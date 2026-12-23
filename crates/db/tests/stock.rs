@@ -1,9 +1,12 @@
 //! Runs on a real PostgreSQL; every test gets its own throw-away database.
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use stowra_db::{CountedPlace, Db, DbError, NewCount, NewWave, PalletMove};
+use stowra_db::{
+    CountedPlace, Db, DbError, NewCount, NewWave, PalletMove, PalletSizeRequest, StepRequest,
+};
 use stowra_domain::{
-    Action, BatchTracking, Error, MovementId, PalletUse, Role, SerialTracking, StockOwnerSettings,
+    Action, BatchTracking, Error, MovementId, PalletUse, ProcessSteps, Role, SerialTracking, Step,
+    StockOwnerSettings,
 };
 
 mod common;
@@ -173,6 +176,10 @@ async fn receipt_obeys_owner_settings(_: PgPoolOptions, options: PgConnectOption
 async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: PgConnectOptions) {
     let db = Db::connect(options).await.unwrap();
     let settings = StockOwnerSettings {
+        process: ProcessSteps {
+            packing: true,
+            ..Default::default()
+        },
         serials: SerialTracking::Optional,
         ..Default::default()
     };
@@ -205,6 +212,22 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     db.count_place(ours.org, count.unwrap(), &empty)
         .await
         .unwrap();
+    let picked = ours.order("SO-2", None, 1).await.unwrap();
+    ours.pick_all(&picked).await;
+    let packed = StepRequest {
+        step: Step::Packing,
+        note: None,
+    };
+    db.do_step(ours.org, picked.id, &packed).await.unwrap();
+    ours.put(ours.b, "P2", "", 1).await;
+    let size = PalletSizeRequest {
+        stock_owner_id: ours.owner.id,
+        hu: "P2".into(),
+        size: "EUR".into(),
+    };
+    db.set_pallet_size(ours.org, ours.warehouse, &size)
+        .await
+        .unwrap();
     assert!(matches!(
         db.order(theirs.org, order.id).await,
         Err(DbError::NotFound(_))
@@ -220,7 +243,7 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     .fetch_all(&mut *tx)
     .await
     .unwrap();
-    assert!(tables.len() >= 18);
+    assert!(tables.len() >= 20);
     for (table, protected) in tables {
         assert!(protected, "{table} has no row level security");
         // Asks for the other organization by name; the database must refuse.
@@ -257,7 +280,7 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     )
     .await
     .unwrap_err();
-    assert_eq!(ours.at(ours.a).await, (5, 1));
+    assert_eq!(ours.at(ours.a).await, (4, 1));
     db.close().await;
 }
 

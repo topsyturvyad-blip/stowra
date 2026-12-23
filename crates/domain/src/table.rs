@@ -13,6 +13,7 @@ pub struct DeliveryColumns {
     pub material: Vec<String>,
     pub name: Vec<String>,
     pub quantity: Vec<String>,
+    pub unit: Vec<String>,
     pub batch: Vec<String>,
     pub expiry: Vec<String>,
     pub hu: Vec<String>,
@@ -29,6 +30,7 @@ impl Default for DeliveryColumns {
             material: list(&["material", "article", "sku", "code", "материал", "артикул"]),
             name: list(&["name", "description", "име", "описание"]),
             quantity: list(&["quantity", "qty", "pcs", "количество", "брой"]),
+            unit: list(&["unit", "uom", "мярка"]),
             batch: list(&["batch", "lot", "партида"]),
             expiry: list(&["expiry", "expiry date", "best before", "срок", "годност"]),
             hu: list(&["pallet", "hu", "sscc", "палет"]),
@@ -78,9 +80,10 @@ impl DeliveryColumns {
             })
         };
         let material = find(&self.material).ok_or(Error::NoColumn { column: "material" })?;
-        let [name, quantity, batch, expiry, hu, serial] = [
+        let [name, quantity, unit, batch, expiry, hu, serial] = [
             &self.name,
             &self.quantity,
+            &self.unit,
             &self.batch,
             &self.expiry,
             &self.hu,
@@ -120,6 +123,7 @@ impl DeliveryColumns {
                             .ok_or_else(|| bad(row, &format!("{text} is not a whole number")))
                     })
                     .transpose()?,
+                unit: cell(unit),
                 serials: serials
                     .split([',', ';', '|', ' ', '\n'])
                     .filter(|serial| !serial.is_empty())

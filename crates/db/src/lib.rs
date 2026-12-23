@@ -3,7 +3,9 @@
 
 mod counts;
 mod deliveries;
+mod masters;
 mod orders;
+mod papers;
 mod stock;
 mod waves;
 mod work;
@@ -20,10 +22,12 @@ use stowra_domain::{
 
 pub use counts::{CountLineView, CountPlaceView, CountView, CountedLine, CountedPlace, NewCount};
 pub use deliveries::{DeliveryLineView, DeliveryView, PutawayRow, ReceiveLine, ReceiveRequest};
+pub use masters::{LocationRow, MaterialRow, Page, PalletSizeRequest};
 pub use orders::{
     FoundRequest, IssueLine, IssueRequest, LineView, NotHereRequest, OrderFilter, OrderSummary,
-    OrderView, PickFrom, PickRequest, ReservationView, ScanRequest,
+    OrderView, PickFrom, PickRequest, ReservationView, ScanRequest, StepRequest, StepView,
 };
+pub use papers::{DeliveryNote, Goods, Label, NoteLine};
 pub use stock::{PalletMove, StockFilter, StockRow};
 pub use waves::{
     CollectLine, CollectRequest, DistributeRequest, NewWave, ToDistribute, WaveOrder, WaveView,

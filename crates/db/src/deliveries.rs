@@ -3,10 +3,11 @@ use std::collections::HashMap;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::types::Json;
 use stowra_domain::{
     Action, Delivery, DeliveryId, DeliveryLine, DeliveryLineId, Error, Item, LocationId,
     LocationKind, MaterialId, Movement, MovementId, NewDeliveryLine, OrganizationId, Quantity,
-    ReceivedOn, StockOwnerId, WarehouseId,
+    ReceivedOn, StockOwnerId, Unit, WarehouseId, in_pieces,
 };
 use uuid::Uuid;
 
@@ -101,6 +102,9 @@ impl Db {
         let tx = self.begin(org).await?;
         let (warehouse, owner) = (delivery.warehouse_id, delivery.stock_owner_id);
         let mut work = Work::start(tx, org, warehouse, owner).await?;
+        if !work.owner.settings.process.advance_notice {
+            return Err(DbError::Rule(Error::NotUsed { field: "delivery" }));
+        }
         let existing: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM delivery WHERE stock_owner_id = $1 AND number = $2")
                 .bind(owner.0)
@@ -124,8 +128,8 @@ impl Db {
         .bind(delivery.planned_date)
         .execute(&mut *work.tx)
         .await?;
-        for line in &delivery.lines {
-            let material = work.insert_delivery_line(delivery.id, line).await?;
+        for (number, line) in (1..).zip(&delivery.lines) {
+            let material = work.insert_delivery_line(delivery.id, number, line).await?;
             for serial in &line.serials {
                 let new = sqlx::query(
                     "INSERT INTO serial (organization_id, stock_owner_id, serial, material_id,
@@ -221,6 +225,7 @@ impl Db {
                     expiry: received.expiry.or(known.and_then(|k| k.expiry)),
                     hu: received.hu.clone(),
                     quantity: Some(received.quantity),
+                    unit: None,
                     serials: received.serials.clone(),
                 },
             )?;
@@ -238,7 +243,8 @@ impl Db {
                         quantity: 0,
                         ..goods.clone()
                     };
-                    let material = work.insert_delivery_line(delivery, &extra).await?;
+                    let next = 1 + delivery_lines(&mut work.tx, delivery).await?.len() as i32;
+                    let material = work.insert_delivery_line(delivery, next, &extra).await?;
                     (goods.id.0, material)
                 }
             };
@@ -418,16 +424,32 @@ impl Work {
     async fn insert_delivery_line(
         &mut self,
         delivery: DeliveryId,
+        number: i32,
         line: &DeliveryLine,
     ) -> Result<MaterialId> {
         let material = self
             .material_or_new(&line.material_code, &line.material_name)
             .await?;
+        let Json(units): Json<Vec<Unit>> =
+            sqlx::query_scalar("SELECT units FROM material WHERE id = $1")
+                .bind(material.0)
+                .fetch_one(&mut *self.tx)
+                .await?;
+        let quantity = match &line.unit {
+            Some(unit) => in_pieces(line.quantity, Some(unit), &units)?,
+            None => line.quantity,
+        };
+        if quantity > 0 && line.serials.len() as i64 > quantity {
+            return Err(DbError::Rule(Error::SerialCount {
+                line: number,
+                issued: quantity,
+                serials: line.serials.len() as i64,
+            }));
+        }
         sqlx::query(
             "INSERT INTO delivery_line (organization_id, id, delivery_id, line, material_id,
                  batch, expiry, hu, quantity)
-             SELECT $1, $2, $3, count(*) + 1, $4, $5, $6, $7, $8
-             FROM delivery_line WHERE delivery_id = $3",
+             VALUES ($1, $2, $3, $9, $4, $5, $6, $7, $8)",
         )
         .bind(self.org.0)
         .bind(line.id.0)
@@ -436,7 +458,8 @@ impl Work {
         .bind(&line.batch)
         .bind(line.expiry)
         .bind(&line.hu)
-        .bind(line.quantity)
+        .bind(quantity)
+        .bind(number)
         .execute(&mut *self.tx)
         .await?;
         Ok(material)

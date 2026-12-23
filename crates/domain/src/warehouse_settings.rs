@@ -119,6 +119,23 @@ pub struct Break {
 }
 
 impl WarehouseSettings {
+    /// The places a pallet of this size takes; an unknown size takes one.
+    pub fn places_of(&self, size: Option<&str>) -> u32 {
+        let known = self.pallet_sizes.iter();
+        let mut known = known.filter(|s| Some(s.name.as_str()) == size);
+        known.next().map_or(1, |s| s.places)
+    }
+
+    /// With `barcode` a location code has to come from the scanner.
+    pub fn check_entry(&self, scanned: bool) -> Result<(), Error> {
+        if self.location_entry == LocationEntry::Barcode && !scanned {
+            return Err(Error::NotPossible {
+                problem: "scan the barcode of the location, typing is switched off",
+            });
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
         let fail = |setting, problem| Err(Error::InvalidSetting { setting, problem });
         self.location_template.validate()?;
@@ -154,8 +171,13 @@ impl WarehouseSettings {
                 return fail("zones", "each code can be used only once");
             }
         }
-        if self.pallet_sizes.iter().any(|size| size.places == 0) {
-            return fail("pallet_sizes", "a pallet takes at least 1 place");
+        for (i, size) in self.pallet_sizes.iter().enumerate() {
+            if !(1..=10).contains(&size.places) {
+                return fail("pallet_sizes", "a pallet takes 1 to 10 places");
+            }
+            if self.pallet_sizes[..i].iter().any(|s| s.name == size.name) {
+                return fail("pallet_sizes", "each name can be used only once");
+            }
         }
         Ok(())
     }

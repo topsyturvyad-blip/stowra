@@ -49,3 +49,15 @@ Several orders with different recipients collected together, split by order, wav
 - If a count shows that reserved goods do not exist, their orders get other goods. If there are none, the count does not close and the error names the orders. Nothing is broken silently.
 - A pallet counted on one place while the system has it on another: count both places. The error says which one.
 - Counted serials that were already issued, or received and not seen, are reported. Missing ones are not deleted.
+
+## Step 6: every setting acts
+
+`crates/db/tests/settings.rs` lists every setting by name, runs the same work with each of its values and fails if two values give the same result, or if a setting has no case.
+
+- New per owner: `process` switches the steps. Between picking and issue there are packing, external issue, wrapping and loading, always in this order; an order leaves only when the used ones are done. To pick more after packing, the step is undone first.
+- Stock is always counted in pieces. With `units: packs` orders and deliveries may name a unit ("2 BOX"), and pick tasks also say how many packs to take.
+- `location_entry: barcode` is checked where the code becomes a location (`locations/find`). A program that sends location ids directly is not stopped; the rule is against typing mistakes, not a lock.
+- A pallet size with several places also takes the next positions on the shelf. Several ordinary pallets on one position stay allowed.
+- Changed material code rules are applied to existing codes. If two materials would become one, the change is refused.
+- Changed warehouse settings are refused while goods stand where the new layout has no place. Empty old locations stay in the list, but nothing can be put there.
+- Labels number the pallets of an order; everything loose counts as one package.
