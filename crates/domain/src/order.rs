@@ -52,6 +52,7 @@ impl Order {
         if lines.is_empty() {
             return Err(Error::Required { field: "lines" });
         }
+        text::check_rows(lines.len())?;
         let line = |line: &NewOrderLine| {
             let batch = text::optional_upper("batch", line.batch.as_deref().unwrap_or_default())?;
             if batch.is_some() && owner.settings.batches == BatchTracking::No {

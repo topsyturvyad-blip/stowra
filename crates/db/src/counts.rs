@@ -26,6 +26,9 @@ pub struct NewCount {
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CountedPlace {
+    /// Chosen by the client, so that a repeated request counts once. A real
+    /// second count needs a new one.
+    pub id: Option<Uuid>,
     pub location_id: LocationId,
     /// Empty when the location is empty.
     pub lines: Vec<CountedLine>,
@@ -169,7 +172,10 @@ impl Db {
         count: CountId,
         place: &CountedPlace,
     ) -> Result<()> {
-        let tx = self.begin(org).await?;
+        let payload = json!({ "counted": place, "count": count });
+        let Some(tx) = self.begin_once(org, place.id, payload).await? else {
+            return Ok(());
+        };
         let mut work = Work::on_count(tx, org, count).await?;
         let marked = sqlx::query(
             "UPDATE count_place SET counted_at = now() WHERE count_id = $1 AND location_id = $2",
@@ -311,6 +317,11 @@ impl Db {
         // Missing goods first: a pallet found elsewhere must leave its old place.
         let mut lines = count_lines(&mut work.tx, count).await?;
         lines.sort_by_key(|line| line.difference);
+        // Closed first: the corrections below undo what other open counts say.
+        sqlx::query("UPDATE stock_count SET status = 'closed' WHERE id = $1")
+            .bind(count.0)
+            .execute(&mut *work.tx)
+            .await?;
         let mut broken = vec![];
         for line in &lines {
             let at = LocationId(line.location_id);
@@ -357,10 +368,6 @@ impl Db {
                 .await?;
             }
         }
-        sqlx::query("UPDATE stock_count SET status = 'closed' WHERE id = $1")
-            .bind(count.0)
-            .execute(&mut *work.tx)
-            .await?;
         work.commit().await
     }
 

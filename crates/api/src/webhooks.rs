@@ -9,7 +9,7 @@
 use std::{
     net::{IpAddr, SocketAddr},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use chrono::Utc;
@@ -24,7 +24,7 @@ use sha2::Sha256;
 use stowra_db::{Db, DbError, Outgoing};
 use stowra_domain::Error;
 
-const AT_ONCE: i64 = 20;
+const AT_ONCE: i64 = 200;
 
 /// The address of a webhook is chosen by a customer, so it must not lead into
 /// our own network. `private` allows that, for tests and local work only.
@@ -165,19 +165,19 @@ pub async fn send_due(db: &Db, private: bool) -> Result<usize, DbError> {
 
 /// Runs for as long as the server does.
 pub async fn send_forever(db: Db, private: bool) {
-    let mut rounds: u32 = 0;
+    let mut cleaned: Option<Instant> = None;
     loop {
+        if cleaned.is_none_or(|at| at.elapsed() > Duration::from_secs(3600)) {
+            cleaned = Some(Instant::now());
+            if let Err(error) = db.forget_old_events().await {
+                eprintln!("webhooks: {error}");
+            }
+        }
         match send_due(&db, private).await {
-            Ok(count) if count as i64 == AT_ONCE => continue,
-            Ok(_) => {}
+            Ok(1..) => continue,
+            Ok(0) => {}
             Err(error) => eprintln!("webhooks: {error}"),
         }
-        if rounds.is_multiple_of(3600)
-            && let Err(error) = db.forget_old_events().await
-        {
-            eprintln!("webhooks: {error}");
-        }
-        rounds = rounds.wrapping_add(1);
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }

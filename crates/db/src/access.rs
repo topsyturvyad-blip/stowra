@@ -325,7 +325,10 @@ impl Db {
         Ok(new)
     }
 
-    /// `None` for an unknown, inactive or locked user.
+    /// Counts the attempt before the password is looked at, so that many guesses
+    /// at once count too; [`Db::open_session`] takes it back. After 10 wrong ones
+    /// in a row the user has to wait 15 minutes. `None` for an unknown, inactive
+    /// or locked user.
     pub async fn login_check(
         &self,
         org: OrganizationId,
@@ -333,12 +336,18 @@ impl Db {
     ) -> Result<Option<LoginCheck>> {
         let mut tx = self.begin(org).await?;
         let row: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT id, password_hash FROM app_user
-             WHERE login = $1 AND active AND coalesce(locked_until < now(), true)",
+            "UPDATE app_user SET
+                 failed_logins = CASE WHEN locked_until IS NULL THEN failed_logins + 1 ELSE 1 END,
+                 locked_until = CASE WHEN locked_until IS NULL AND failed_logins + 1 >= $2
+                                     THEN now() + interval '15 minutes' END
+             WHERE login = $1 AND active AND (locked_until IS NULL OR locked_until < now())
+             RETURNING id, password_hash",
         )
         .bind(login.trim().to_lowercase())
+        .bind(FAILED_LOGINS)
         .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(row.map(|(user, password_hash)| LoginCheck {
             user,
             password_hash,
@@ -355,22 +364,6 @@ impl Db {
             .ok_or(DbError::NotFound("user"))
     }
 
-    /// After 10 wrong passwords in a row the user has to wait 15 minutes.
-    pub async fn login_failed(&self, org: OrganizationId, user: Uuid) -> Result<()> {
-        let mut tx = self.begin(org).await?;
-        sqlx::query(
-            "UPDATE app_user SET failed_logins = (failed_logins + 1) % $2,
-                 locked_until = CASE WHEN failed_logins + 1 >= $2
-                                     THEN now() + interval '15 minutes' END
-             WHERE id = $1",
-        )
-        .bind(user)
-        .bind(FAILED_LOGINS)
-        .execute(&mut *tx)
-        .await?;
-        Ok(tx.commit().await?)
-    }
-
     /// Opens a session for `token`; returns when it ends.
     pub async fn open_session(
         &self,
@@ -379,7 +372,7 @@ impl Db {
         token: &str,
     ) -> Result<DateTime<Utc>> {
         let mut tx = self.acting_as(user).begin(org).await?;
-        sqlx::query("UPDATE app_user SET failed_logins = 0 WHERE id = $1")
+        sqlx::query("UPDATE app_user SET failed_logins = 0, locked_until = NULL WHERE id = $1")
             .bind(user)
             .execute(&mut *tx)
             .await?;

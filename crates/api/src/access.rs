@@ -116,13 +116,9 @@ async fn login(State(app): State<App>, Json(body): Json<Login>) -> Answer<Sessio
     let check = app.db.login_check(org, &body.login).await?;
     let hash = check.as_ref().map(|check| check.password_hash.clone());
     let right = password_is_right(body.password, hash).await;
-    let Some(check) = check else {
+    let Some(check) = check.filter(|_| right) else {
         return Err(ApiError::Unauthorized);
     };
-    if !right {
-        app.db.login_failed(org, check.user).await?;
-        return Err(ApiError::Unauthorized);
-    }
     let token = new_token(org);
     let expires_at = app.db.open_session(org, check.user, &token).await?;
     Ok(axum::Json(Session { token, expires_at }))

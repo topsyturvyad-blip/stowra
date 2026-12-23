@@ -126,6 +126,7 @@ impl Delivery {
         planned_date: Option<NaiveDate>,
         rows: &[NewDeliveryLine],
     ) -> Result<Self, Error> {
+        text::check_rows(rows.len())?;
         let mut lines: Vec<DeliveryLine> = vec![];
         for (row, new) in (1..).zip(rows) {
             let new = DeliveryLine::new(owner, new).map_err(|error| Error::BadRow {

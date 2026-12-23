@@ -126,3 +126,23 @@ Eight operators at once with goods of the same stock owner: 241 receipts per sec
 ## Final review
 
 - Upgrading a database from step 2 with scanned serial numbers failed: migration 0003 could not see the order lines it needed. Fixed in the migration itself, because no real database existed yet. **From the first live database on, a published migration is never edited again; only new ones are added.** `upgrade.rs` now upgrades an old database with data on every run.
+- An independent read of the whole code found no way to another organization's data and no way to gain rights, but 15 smaller faults. Fixed, with tests in `review.rs` and `access.rs`:
+  - many password guesses at once got around the lock after 10 wrong ones;
+  - two open stock counts of the same place corrected the same difference twice; now any correction of a place asks other open counts to count it again;
+  - a stock count sent twice by a weak signal could turn moves in between into differences; it now takes an `id` like the other requests, and **the phone app must send one**;
+  - "not here" also took goods already picked for other orders;
+  - lost goods could be "found" in another warehouse, and the order could then not be cancelled;
+  - switching an owner to no pallets blocked goods still on pallets;
+  - a generated pallet number could repeat an old one from a supplier;
+  - zone names in Cyrillic lower case never matched;
+  - one piece from a wide pallet was treated as a wide pallet;
+  - one stock owner with a huge import, or one webhook that never answers, could make all others wait. Imports take at most 5000 rows, waiting for a lock ends after 5 seconds with `503 busy`, and webhooks share the sender;
+  - strange dates and characters gave an internal error;
+  - changing warehouse settings now waits for work in progress.
+- Left as it is: if the rules for material codes change in the very moment an order or delivery is imported, that import may still use the old rules.
+
+## What remains
+
+- **For Ervin to decide:** make the repository private (Stowra is to be sold, the code is public now); where to host in the EU, with separate live and test; the norms for each kind of work.
+- Not built: reading `.xlsx` (CSV and pasted cells work), pallet labels at receiving, returns as a process of their own, waves with several stock owners, inviting users and resetting a forgotten password by e-mail, clocking in.
+- Next: the web app in React and the offline phone app. Before going live: https in front of the API, backups with a tested restore, limits on requests per address, monitoring.

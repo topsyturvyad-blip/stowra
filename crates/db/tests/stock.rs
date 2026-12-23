@@ -227,6 +227,7 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     };
     let count = db.open_count(ours.org, ours.warehouse, &count).await;
     let empty = CountedPlace {
+        id: None,
         location_id: ours.a,
         lines: vec![],
     };

@@ -196,7 +196,7 @@ impl StockOwnerSettings {
         chosen: Option<&str>,
     ) -> Result<ArriveOn, Error> {
         match (chosen, from) {
-            (Some(_), _) if self.pallets == PalletUse::None => {
+            (Some(_), _) if self.pallets == PalletUse::None && chosen != from => {
                 Err(Error::NotUsed { field: "to_hu" })
             }
             (Some(hu), _) => Ok(ArriveOn::Pallet(hu.to_owned())),

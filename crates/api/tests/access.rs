@@ -418,3 +418,45 @@ async fn work_is_measured_by_person(_: PgPoolOptions, options: PgConnectOptions)
     assert_eq!(status, 204);
     db.close().await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn guessing_many_passwords_at_once_does_not_help(
+    _: PgPoolOptions,
+    options: PgConnectOptions,
+) {
+    let db = Db::connect(options).await.unwrap();
+    let app = router(db.clone(), ADMIN, true);
+    let (org, key) = organization(&app).await;
+    user(&app, &key, "olivia", "owner").await;
+    let mut guesses = tokio::task::JoinSet::new();
+    for _ in 0..30 {
+        let (app, org) = (app.clone(), org.clone());
+        guesses.spawn(async move { log_in(&app, &org, "olivia", "wrong password").await.0 });
+    }
+    assert_eq!(guesses.join_all().await, [401; 30]);
+    assert_eq!(log_in(&app, &org, "olivia", PASSWORD).await.0, 401); // locked
+    db.close().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn strange_input_is_refused_politely(_: PgPoolOptions, options: PgConnectOptions) {
+    let db = Db::connect(options).await.unwrap();
+    let app = router(db.clone(), ADMIN, true);
+    let (org, key) = organization(&app).await;
+    assert_eq!(log_in(&app, &org, "\0", PASSWORD).await.0, 422);
+    let (warehouse, owner, _) = five_lamps(&app, &key).await;
+    let base = format!("/v1/warehouses/{}", warehouse["id"].as_str().unwrap());
+    let far = "%2B262142-12-31";
+    for (path, expected) in [
+        (format!("{base}/performance?from={far}&to={far}"), 409),
+        ("/v1/audit?record_id=%00".to_string(), 422),
+    ] {
+        let (status, _) = call(&app, &key, "GET", &path, Value::Null).await;
+        assert_eq!(status, expected, "{path}");
+    }
+    let order = json!({"stock_owner_id": owner["id"], "number": "SO-2", "recipient": "Client",
+        "planned_date": "-9999-01-01", "lines": [{"material": "lamp", "quantity": 1}]});
+    let (status, _) = call(&app, &key, "POST", &format!("{base}/orders"), order).await;
+    assert_eq!(status, 422);
+    db.close().await;
+}

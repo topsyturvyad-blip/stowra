@@ -146,7 +146,7 @@ impl Cells {
     fn contains(&self, parts: &LocationParts) -> bool {
         let text = |want: &Option<String>, have: &Option<String>| match (want, have) {
             (None, _) => true,
-            (Some(want), Some(have)) => want.eq_ignore_ascii_case(have),
+            (Some(want), Some(have)) => text::same_code(want, have),
             (Some(_), None) => false,
         };
         text(&self.zone, &parts.zone)
@@ -162,13 +162,10 @@ impl WarehouseSettings {
     pub fn resolve(&self, code: &str) -> Result<ResolvedLocation, Error> {
         let code = text::required("location code", code)?.to_uppercase();
         let kind_of_zone = |name: &str| {
-            let zone = self
-                .zones
-                .iter()
-                .find(|z| z.code.trim().eq_ignore_ascii_case(name));
+            let zone = self.zones.iter().find(|z| text::same_code(&z.code, name));
             zone.map(|z| z.kind)
         };
-        let named = if self.lost_stock_location.trim().eq_ignore_ascii_case(&code) {
+        let named = if text::same_code(&self.lost_stock_location, &code) {
             Some(LocationKind::Lost)
         } else {
             kind_of_zone(&code)

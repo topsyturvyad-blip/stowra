@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use stowra_domain::{
@@ -87,7 +87,12 @@ impl Db {
         warehouse: WarehouseId,
         days: Days,
     ) -> Result<Vec<PersonPerformance>> {
-        if days.to < days.from || days.to - days.from > TimeDelta::days(92) {
+        let years = 1900..=9999;
+        if !years.contains(&days.from.year())
+            || !years.contains(&days.to.year())
+            || days.to < days.from
+            || days.to - days.from > TimeDelta::days(92)
+        {
             return Err(DbError::Rule(Error::NotPossible {
                 problem: "choose from 1 to 93 days",
             }));
@@ -193,6 +198,11 @@ impl Db {
         if length <= TimeDelta::zero() || length > TimeDelta::hours(16) {
             return Err(DbError::Rule(Error::NotPossible {
                 problem: "work lasts from a moment to 16 hours",
+            }));
+        }
+        if new.ended_at < Utc::now() - TimeDelta::days(366) {
+            return Err(DbError::Rule(Error::NotPossible {
+                problem: "this is too long ago",
             }));
         }
         // A phone's clock may be a little ahead.

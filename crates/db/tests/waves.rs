@@ -151,7 +151,10 @@ async fn a_whole_pallet_for_many_orders_stays_whole(_: PgPoolOptions, options: P
     };
     let too_many = in_place(part.reservation_id, part.quantity + 1);
     not_possible(db.distribute(demo.org, id, &too_many).await);
-    let some = in_place(part.reservation_id, 2);
+    let some = DistributeRequest {
+        to_hu: Some(" p1".into()), // typed
+        ..in_place(part.reservation_id, 2)
+    };
     db.distribute(demo.org, id, &some).await.unwrap();
     assert_eq!(hus(id).await, same("P1"));
     let rest = db.wave(demo.org, id).await.unwrap().to_distribute;

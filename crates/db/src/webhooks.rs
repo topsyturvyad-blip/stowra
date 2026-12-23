@@ -154,9 +154,13 @@ impl Db {
              FROM webhook w
              WHERE w.organization_id = d.organization_id AND w.id = d.webhook_id
                AND (d.organization_id, d.id) IN (
-                   SELECT organization_id, id FROM webhook_delivery
-                   WHERE next_attempt_at <= now() ORDER BY next_attempt_at LIMIT $1
-                   FOR UPDATE SKIP LOCKED)
+                   -- A share for each webhook, so that none keeps the others waiting.
+                   SELECT due.organization_id, due.id FROM webhook h CROSS JOIN LATERAL (
+                       SELECT organization_id, id FROM webhook_delivery
+                       WHERE organization_id = h.organization_id AND webhook_id = h.id
+                         AND next_attempt_at <= now()
+                       ORDER BY next_attempt_at LIMIT 20 FOR UPDATE SKIP LOCKED) due
+                   ORDER BY random() LIMIT $1)
              RETURNING d.organization_id, d.id, d.event, d.data, d.created_at, d.attempts,
                        w.url, w.secret",
         )

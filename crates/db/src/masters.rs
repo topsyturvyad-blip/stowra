@@ -194,6 +194,11 @@ impl Db {
     ) -> Result<()> {
         settings.validate()?;
         let mut tx = self.begin(org).await?;
+        // Waits for work that began with the old settings.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 3))")
+            .bind(id.0.to_string())
+            .execute(&mut *tx)
+            .await?;
         load_warehouse(&mut tx, org, id).await?;
         let used: Vec<String> = sqlx::query_scalar(
             "SELECT code FROM location c WHERE warehouse_id = $1 AND (

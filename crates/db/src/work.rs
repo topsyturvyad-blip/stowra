@@ -88,6 +88,11 @@ impl Work {
             .bind(owner.0.to_string())
             .execute(&mut *tx)
             .await?;
+        // The settings stay as they are until this work is done.
+        sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 3))")
+            .bind(warehouse.0.to_string())
+            .execute(&mut *tx)
+            .await?;
         Ok(Self {
             org,
             warehouse: load_warehouse(&mut tx, org, warehouse).await?,
@@ -110,14 +115,19 @@ impl Work {
             None => StockLine::default(),
         };
         let leaving = movement.leave(&source)?;
-        if let Some(to) = to {
-            self.check_place(to, movement).await?;
-        }
         let to_hu = match (from, to) {
             (_, None) => None,
             (None, Some(_)) => item.hu.clone(),
             (Some(_), Some(_)) => self.arrive_on(movement).await?,
         };
+        if let Some(to) = to {
+            self.check_place(to, movement, to_hu.as_deref()).await?;
+        }
+        if let Action::CorrectionUp { at, .. } | Action::CorrectionDown { at, .. } =
+            &movement.action
+        {
+            self.count_again(*at).await?;
+        }
         let (kind, reservation, reason) = match &movement.action {
             Action::Receipt { .. } => ("receipt", None, None),
             Action::Move { .. } => ("move", None, None),
@@ -189,9 +199,8 @@ impl Work {
         Ok(Moved { to_hu, carried })
     }
 
-    /// Is `to` still a place of this warehouse, and is it free? A wide pallet
-    /// also takes the next places on the shelf.
-    async fn check_place(&mut self, to: LocationId, movement: &Movement) -> Result<()> {
+    /// A location of this warehouse that its settings still allow.
+    pub async fn place(&mut self, to: LocationId) -> Result<ResolvedLocation> {
         let code: Option<String> =
             sqlx::query_scalar("SELECT code FROM location WHERE id = $1 AND warehouse_id = $2")
                 .bind(to.0)
@@ -199,7 +208,37 @@ impl Work {
                 .fetch_optional(&mut *self.tx)
                 .await?;
         let code = code.ok_or(DbError::NotFound("location"))?;
-        let place = self.warehouse.settings.resolve(&code)?;
+        Ok(self.warehouse.settings.resolve(&code)?)
+    }
+
+    /// The stock of a location was corrected, so what open counts say about it
+    /// is no longer true: their difference would be corrected a second time.
+    async fn count_again(&mut self, at: LocationId) -> Result<()> {
+        const OPEN: &str = "count_id IN (SELECT id FROM stock_count
+                                         WHERE stock_owner_id = $2 AND status = 'open')";
+        for sql in [
+            "DELETE FROM count_line",
+            "UPDATE count_place SET counted_at = NULL",
+        ] {
+            let sql = format!("{sql} WHERE location_id = $1 AND {OPEN}");
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(at.0)
+                .bind(self.owner.id.0)
+                .execute(&mut *self.tx)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Is `to` still a place of this warehouse, and is it free? A wide pallet
+    /// also takes the next places on the shelf.
+    async fn check_place(
+        &mut self,
+        to: LocationId,
+        movement: &Movement,
+        hu: Option<&str>,
+    ) -> Result<()> {
+        let place = self.place(to).await?;
         if matches!(movement.action, Action::Receipt { .. })
             && !self.owner.settings.process.putaway
             && place.kind == LocationKind::Receiving
@@ -208,7 +247,6 @@ impl Work {
                 problem: "this stock owner has no putaway, so receive onto the final place",
             }));
         }
-        let hu = movement.to_hu.as_deref().or(movement.item.hu.as_deref());
         self.check_neighbours(&place, hu).await
     }
 
@@ -302,7 +340,12 @@ impl Work {
             .fetch_one(&mut *self.tx)
             .await?;
             let used: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT FROM stock WHERE stock_owner_id = $1 AND hu = $2)",
+                "SELECT EXISTS (SELECT FROM movement WHERE stock_owner_id = $1 AND to_hu = $2)
+                     OR EXISTS (SELECT FROM pallet WHERE stock_owner_id = $1 AND hu = $2)
+                     OR EXISTS (SELECT FROM delivery_line l
+                                JOIN delivery d ON d.organization_id = l.organization_id
+                                               AND d.id = l.delivery_id
+                                WHERE l.hu = $2 AND d.stock_owner_id = $1)",
             )
             .bind(self.owner.id.0)
             .bind(&hu)
@@ -339,7 +382,9 @@ impl Work {
         };
         let reservations: Vec<(Uuid, Uuid, i64)> = sqlx::query_as(
             "SELECT id, order_line_id, quantity FROM reservation
-             WHERE stock_id = $1 ORDER BY created_at, id",
+             WHERE stock_id = $1
+             -- What is picked for an order is the last to be taken away from it.
+             ORDER BY picked_from_location_id IS NOT NULL, created_at, id",
         )
         .bind(id)
         .fetch_all(&mut *self.tx)

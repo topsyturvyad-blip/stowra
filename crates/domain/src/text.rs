@@ -19,3 +19,18 @@ pub(crate) fn optional_upper(field: &'static str, value: &str) -> Result<Option<
 pub(crate) fn required(field: &'static str, value: &str) -> Result<String, Error> {
     optional(field, value)?.ok_or(Error::Required { field })
 }
+
+/// Case and surrounding spaces do not matter, in any alphabet.
+pub(crate) fn same_code(a: &str, b: &str) -> bool {
+    a.trim().to_uppercase() == b.trim().to_uppercase()
+}
+
+/// Checking and saving takes time, and the rest of the owner's work waits.
+pub(crate) fn check_rows(count: usize) -> Result<(), Error> {
+    if count > 5000 {
+        return Err(Error::NotPossible {
+            problem: "at most 5000 rows at once; split it",
+        });
+    }
+    Ok(())
+}

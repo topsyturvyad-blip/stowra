@@ -41,6 +41,7 @@ async fn count(
         serials: serials.iter().map(|s| s.to_string()).collect(),
     };
     let place = CountedPlace {
+        id: None,
         location_id,
         lines: found.iter().map(line).collect(),
     };

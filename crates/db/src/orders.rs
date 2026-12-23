@@ -6,9 +6,9 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, types::Json};
 use stowra_domain::{
     Action, Candidate, Error, Item, LocationId, LocationKind, MaterialId, Movement, MovementId,
-    Order, OrderId, OrderLineId, OrderStatus, OrganizationId, Packs, PickingMode, Quantity,
-    ReservationId, ReserveAt, Role, Shortage, Step, StockOwnerId, Unit, WarehouseId, clean_note,
-    clean_serial, in_pieces,
+    Order, OrderId, OrderLineId, OrderStatus, OrganizationId, Packs, PalletUse, PickingMode,
+    Quantity, ReservationId, ReserveAt, Role, Shortage, Step, StockOwnerId, Unit, WarehouseId,
+    clean_note, clean_serial, in_pieces,
 };
 use uuid::Uuid;
 
@@ -388,11 +388,18 @@ impl Db {
         }
         let item = task.item(work.owner.id);
         let (_, line) = work.stock_line(from, &item).await?;
-        let movement = Movement::new(
-            item,
-            Quantity::new(line.on_hand)?,
-            Action::Move { from, to },
-        )?;
+        // Goods already picked for an order are in somebody's hands, not lost.
+        let picked: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(p.quantity), 0)::bigint FROM reservation r
+             JOIN reservation p ON p.organization_id = r.organization_id
+                               AND p.stock_id = r.stock_id
+             WHERE r.id = $1 AND p.picked_from_location_id IS NOT NULL",
+        )
+        .bind(request.reservation_id.0)
+        .fetch_one(&mut *work.tx)
+        .await?;
+        let missing = Quantity::new(line.on_hand - picked)?;
+        let movement = Movement::new(item, missing, Action::Move { from, to })?;
         let moved = work.apply(MovementId::new(), &movement).await?;
         for reservation in moved.carried {
             work.reserve_elsewhere(reservation).await?;
@@ -420,6 +427,7 @@ impl Db {
                 problem: "these goods are not lost",
             }));
         }
+        work.place(request.found_at_location_id).await?;
         let picked = Quantity::new(request.quantity)?;
         let item = task.item(work.owner.id);
         let (_, line) = work.stock_line(lost, &item).await?;
@@ -1144,6 +1152,7 @@ impl Work {
         .await?;
         let old_pallet = match pallet_at {
             Some(place) if place != home.0 => None,
+            _ if self.owner.settings.pallets == PalletUse::None => None,
             _ => task.picked_from_hu.as_deref(),
         };
         let action = Action::Move { from, to: home };

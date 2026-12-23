@@ -49,6 +49,8 @@ pub enum DbError {
     NotFound(&'static str),
     #[error("{0} already exists")]
     AlreadyExists(&'static str),
+    #[error("somebody else is working on this; try again")]
+    Busy,
     #[error(transparent)]
     Sqlx(sqlx::Error),
 }
@@ -73,7 +75,14 @@ impl From<sqlx::Error> for DbError {
         } else if db.constraint() == Some("pallet_in_one_place") {
             Self::Rule(stowra_domain::Error::PalletElsewhere)
         } else {
-            Self::Sqlx(error)
+            match db.code().as_deref() {
+                Some("55P03") => Self::Busy,
+                // Characters, dates or numbers that PostgreSQL cannot store.
+                Some("22021" | "22P05" | "22008" | "22003") => {
+                    Self::Rule(stowra_domain::Error::InvalidText { field: "request" })
+                }
+                _ => Self::Sqlx(error),
+            }
         }
     }
 }
@@ -103,7 +112,13 @@ impl Db {
             .max_connections(2)
             .connect_lazy_with(options.clone().options([("role", "stowra_worker")]));
         let pool = PgPoolOptions::new()
-            .connect_with(options.options([("role", "stowra_app"), ("jit", "off")]))
+            .max_connections(20)
+            .connect_with(options.options([
+                ("role", "stowra_app"),
+                ("jit", "off"),
+                // Waiting longer would use up the connections of everybody else.
+                ("lock_timeout", "5s"),
+            ]))
             .await?;
         Ok(Self {
             pool,

@@ -2,7 +2,7 @@ use chrono::NaiveTime;
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, LocationKind, LocationTemplate, Norm};
+use crate::{Error, LocationKind, LocationTemplate, Norm, text};
 
 /// How one warehouse is laid out and works. Same defaults policy as
 /// [`crate::StockOwnerSettings`].
@@ -176,8 +176,8 @@ impl WarehouseSettings {
                 return fail("zones", "use lost_stock_location for lost stock");
             }
             let mut taken = self.zones[..i].iter().map(|z| &z.code);
-            if zone.code.eq_ignore_ascii_case(&self.lost_stock_location)
-                || taken.any(|code| zone.code.eq_ignore_ascii_case(code))
+            if text::same_code(&zone.code, &self.lost_stock_location)
+                || taken.any(|code| text::same_code(&zone.code, code))
             {
                 return fail("zones", "each code can be used only once");
             }

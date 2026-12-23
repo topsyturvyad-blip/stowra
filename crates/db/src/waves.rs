@@ -251,8 +251,15 @@ impl Db {
             expiry: part.expiry,
         };
         let quantity = Quantity::new(request.quantity)?;
+        let action = Action::Distribute {
+            from: LocationId(part.location_id),
+            to: request.to_location_id,
+            reservation: request.reservation_id,
+        };
+        let movement = Movement::new(item, quantity, action)?
+            .onto(request.to_hu.as_deref().unwrap_or_default())?;
         let stays = part.location_id == request.to_location_id.0
-            && (request.to_hu.is_none() || request.to_hu == item.hu);
+            && (movement.to_hu.is_none() || movement.to_hu == movement.item.hu);
         if stays {
             // Split where the goods lie, e.g. into baskets on the packing table:
             // the stock does not change, only whose it is.
@@ -274,13 +281,6 @@ impl Db {
             .await?;
             return work.commit().await;
         }
-        let action = Action::Distribute {
-            from: LocationId(part.location_id),
-            to: request.to_location_id,
-            reservation: request.reservation_id,
-        };
-        let movement = Movement::new(item, quantity, action)?
-            .onto(request.to_hu.as_deref().unwrap_or_default())?;
         work.apply(MovementId::new(), &movement).await?;
         work.commit().await
     }

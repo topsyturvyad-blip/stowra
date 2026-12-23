@@ -83,6 +83,9 @@ impl IntoResponse for ApiError {
             Self::Db(error @ DbError::AlreadyExists(_)) => {
                 simple(StatusCode::CONFLICT, "already_exists", error.to_string())
             }
+            Self::Db(error @ DbError::Busy) => {
+                simple(StatusCode::SERVICE_UNAVAILABLE, "busy", error.to_string())
+            }
             Self::Db(DbError::Sqlx(error)) => {
                 eprintln!("database error: {error}");
                 simple(
