@@ -1,0 +1,5 @@
+# Local development defaults for `cargo run` and `cargo test`.
+# Real environment variables win; never put real secrets here.
+[env]
+DATABASE_URL = "postgres://stowra:stowra@localhost:5432/stowra"
+STOWRA_ADMIN_TOKEN = "local-dev-admin-token"
