@@ -4,6 +4,7 @@
 mod access;
 mod counts;
 mod deliveries;
+mod labour;
 mod masters;
 mod orders;
 mod papers;
@@ -27,6 +28,7 @@ pub use access::{
 };
 pub use counts::{CountLineView, CountPlaceView, CountView, CountedLine, CountedPlace, NewCount};
 pub use deliveries::{DeliveryLineView, DeliveryView, PutawayRow, ReceiveLine, ReceiveRequest};
+pub use labour::{Days, NewWorkLog, PersonPerformance};
 pub use masters::{LocationRow, MaterialRow, Page, PalletSizeRequest};
 pub use orders::{
     FoundRequest, IssueLine, IssueRequest, LineView, NotHereRequest, OrderFilter, OrderSummary,

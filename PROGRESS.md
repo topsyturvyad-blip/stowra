@@ -75,3 +75,15 @@ Users with roles, sessions, API keys with permissions, the audit log, the stock 
 - Webhooks are written in the same transaction as the change (outbox) and sent by a worker inside the server: 10 attempts over about three days, signed with HMAC-SHA256. An event can come twice, with the same `id`, and the order is not guaranteed.
 - A webhook must be https and may not lead to a private address, also not through its name. `STOWRA_PRIVATE_WEBHOOKS=1` lifts that for local work.
 - The worker logs in to the database as `stowra_worker`, which sees webhooks of all organizations and nothing else.
+
+## Step 8: measuring work
+
+Settings per warehouse: `norms` (seconds per task and per piece for each kind of work), `shifts` with breaks, `time_zone`, `record_gap_minutes`. `GET /v1/warehouses/{id}/performance?from&to` answers per person.
+
+- No separate time tracking: everything comes from the ledger and the audit log, so it cannot disagree with them. One confirmed request is one task.
+- Working time is the shifts in which the person left any record, without breaks. There is no clock-in yet, so somebody who came for half a shift is counted for all of it.
+- `percent_of_role`: normed work per available hour against everybody in the same role together. Time written down as other work (`work-log`) is not available time.
+- `recorded_seconds` is separate: the time between records at most `record_gap_minutes` apart. It is shown, and changes no percentage.
+- Work without a norm is shown, but not measured. Corrections and moves to or from the lost stock location are no work.
+- Only `manage` sees these numbers. Tell the staff that work is measured; in the EU that is an obligation of the employer.
+- Work before step 7 has no author, so it is not measured.

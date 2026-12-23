@@ -1,8 +1,10 @@
 //! Runs on a real PostgreSQL; every test gets its own throw-away database.
 
+use chrono::{TimeDelta, Utc};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use stowra_db::{
-    CountedPlace, Db, DbError, NewCount, NewWave, PalletMove, PalletSizeRequest, StepRequest,
+    CountedPlace, Db, DbError, NewCount, NewWave, NewWorkLog, PalletMove, PalletSizeRequest,
+    StepRequest,
 };
 use stowra_domain::{
     Action, BatchTracking, Error, MovementId, PalletUse, ProcessSteps, Role, SerialTracking, Step,
@@ -187,7 +189,17 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     let theirs = Demo::new(&db).await;
     let actor = db.actor(ours.org, "secret").await.unwrap().unwrap();
     let hash = "not a real hash";
-    db.create_user(&actor, "Demo", "Demo User", UserRole::Operator, hash)
+    let user = db
+        .create_user(&actor, "Demo", "Demo User", UserRole::Operator, hash)
+        .await
+        .unwrap();
+    let log = NewWorkLog {
+        id: None,
+        work: "Cleaning".into(),
+        started_at: Utc::now() - TimeDelta::hours(1),
+        ended_at: Utc::now(),
+    };
+    db.log_work(ours.org, ours.warehouse, user.id, &log)
         .await
         .unwrap();
     let events = ["order.new".to_string()];
@@ -252,7 +264,7 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     .fetch_all(&mut *tx)
     .await
     .unwrap();
-    assert!(tables.len() >= 25);
+    assert!(tables.len() >= 26);
     for (table, protected) in tables {
         assert!(protected, "{table} has no row level security");
         // Asks for the other organization by name; the database must refuse.

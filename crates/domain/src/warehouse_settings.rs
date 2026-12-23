@@ -2,7 +2,7 @@ use chrono::NaiveTime;
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, LocationKind, LocationTemplate};
+use crate::{Error, LocationKind, LocationTemplate, Norm};
 
 /// How one warehouse is laid out and works. Same defaults policy as
 /// [`crate::StockOwnerSettings`].
@@ -21,6 +21,11 @@ pub struct WarehouseSettings {
     pub pallet_sizes: Vec<PalletSize>,
     pub shifts: Vec<Shift>,
     pub time_zone: Tz,
+    /// How long each kind of work should take. Work without a norm is shown,
+    /// but not measured.
+    pub norms: Vec<Norm>,
+    /// Records further apart than this have a pause between them.
+    pub record_gap_minutes: u32,
 }
 
 impl Default for WarehouseSettings {
@@ -46,6 +51,8 @@ impl Default for WarehouseSettings {
             }],
             shifts: vec![],
             time_zone: Tz::UTC,
+            norms: vec![],
+            record_gap_minutes: 15,
         }
     }
 }
@@ -179,6 +186,6 @@ impl WarehouseSettings {
                 return fail("pallet_sizes", "each name can be used only once");
             }
         }
-        Ok(())
+        self.validate_labour()
     }
 }

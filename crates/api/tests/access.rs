@@ -347,3 +347,74 @@ async fn webhooks_arrive_signed_and_are_repeated(_: PgPoolOptions, options: PgCo
     assert_eq!(call(&app, &key, "DELETE", &path, Value::Null).await.0, 204);
     db.close().await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn work_is_measured_by_person(_: PgPoolOptions, options: PgConnectOptions) {
+    let db = Db::connect(options).await.unwrap();
+    let app = router(db.clone(), ADMIN, true);
+    let (org, key) = organization(&app).await;
+    let (_, stranger) = organization(&app).await;
+    let mut tokens = vec![];
+    for name in ["ada", "bob", "cid"] {
+        user(&app, &key, name, "admin").await;
+        tokens.push(log_in(&app, &org, name, PASSWORD).await.1);
+    }
+    let (warehouse, _, order) = five_lamps(&app, &tokens[0]).await;
+    let base = format!("/v1/warehouses/{}", warehouse["id"].as_str().unwrap());
+    // A shift around the clock, so that the test works at any hour.
+    let settings = json!({
+        "shifts": [{"name": "all day", "start": "00:00:00", "end": "23:59:59"},
+                   {"name": "last second", "start": "23:59:59", "end": "00:00:00"}],
+        "norms": [{"work": "receipt", "seconds_per_task": 60, "seconds_per_piece": 6},
+                  {"work": "pick", "seconds_per_task": 30}]});
+    let path = format!("{base}/settings");
+    assert_eq!(call(&app, &key, "PUT", &path, settings).await.0, 200);
+    let task = &order["reservations"][0];
+    let pick = json!({"reservation_id": task["id"], "quantity": 2,
+                      "to_location_id": task["location_id"], "to_hu": "OUT-1"});
+    let path = format!("/v1/orders/{}/picks", order["id"].as_str().unwrap());
+    assert_eq!(call(&app, &tokens[1], "POST", &path, pick).await.0, 200);
+
+    let log = |hours: i64| {
+        let end = chrono::Utc::now();
+        json!({"id": uuid::Uuid::now_v7(), "work": "Cleaning", "ended_at": end,
+               "started_at": end - chrono::TimeDelta::hours(hours)})
+    };
+    let path = format!("{base}/work-log");
+    assert_eq!(call(&app, &tokens[2], "POST", &path, log(17)).await.0, 409);
+    assert_eq!(call(&app, &key, "POST", &path, log(1)).await.0, 403);
+    assert_eq!(call(&app, &stranger, "POST", &path, log(1)).await.0, 403);
+    let body = log(1);
+    let (_, first) = call(&app, &tokens[2], "POST", &path, body.clone()).await;
+    let (_, again) = call(&app, &tokens[2], "POST", &path, body).await;
+    assert_eq!(first, again);
+    let own = format!("/v1/work-log/{}", first["id"].as_str().unwrap());
+    let (status, _) = call(&app, &tokens[1], "DELETE", &own, Value::Null).await;
+    assert_eq!(status, 404);
+
+    let today = chrono::Utc::now().date_naive();
+    let from = today - chrono::Days::new(1);
+    let path = format!("{base}/performance?from={from}&to={today}");
+    let (status, people) = call(&app, &key, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200, "{people}");
+    let seen: Vec<_> = people
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["name"].as_str().unwrap(), p["normed_seconds"].as_i64()))
+        .collect();
+    assert_eq!(
+        seen,
+        [("ada", Some(90)), ("bob", Some(30)), ("cid", Some(0))]
+    );
+    assert_eq!(people[0]["work"][0]["work"], "receipt");
+    assert_eq!(people[0]["tasks_outside_shifts"], 0);
+    assert!(people[0]["percent_of_role"].as_i64() > Some(100));
+    let (status, _) = call(&app, &stranger, "GET", &path, Value::Null).await;
+    assert_eq!(status, 404);
+    let long = format!("{base}/performance?from=2020-01-01&to={today}");
+    assert_eq!(call(&app, &key, "GET", &long, Value::Null).await.0, 409);
+    let (status, _) = call(&app, &tokens[2], "DELETE", &own, Value::Null).await;
+    assert_eq!(status, 204);
+    db.close().await;
+}

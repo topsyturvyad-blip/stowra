@@ -6,20 +6,17 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use stowra_db::{
-    CollectRequest, Db, DbError, IssueRequest, NewWave, NotHereRequest, OrderView,
+    CollectRequest, Days, Db, DbError, IssueRequest, NewWave, NotHereRequest, OrderView,
     PalletSizeRequest, ReceiveRequest, StepRequest, StockFilter,
 };
 use stowra_domain::{
     Action, Error, Item, LocationId, Movement, MovementId, NewOrderLine, OrderId, Packs,
-    ProcessSteps, Quantity, ReservationId, Role, Step, StockOwnerSettings, Unit, Units,
+    ProcessSteps, Quantity, ReservationId, Role, Step, StockOwnerSettings, Unit, Units, UserRole,
     WarehouseSettings,
 };
 
 mod common;
 use common::{Demo, announce, row};
-
-/// Used by a later step; must become empty.
-const NOT_YET: [&str; 1] = ["shifts"];
 
 /// `{"a": {"b": 1}}` has the one setting `a.b`.
 fn names(prefix: &str, settings: &Value, all: &mut Vec<String>) {
@@ -254,6 +251,15 @@ fn warehouse_case(name: &str) -> Value {
         "location_entry" => json!(["barcode", "typing"]),
         "pallet_sizes" => json!([[{"name": "WIDE", "places": 1}], [{"name": "WIDE", "places": 2}]]),
         // 26 hours apart, so it is never the same day in both.
+        "shifts" => json!([
+            [{"name": "x", "start": "08:00:00", "end": "16:00:00"}],
+            [{"name": "x", "start": "08:00:00", "end": "17:00:00"}]
+        ]),
+        "norms" => json!([
+            [{"work": "receipt", "seconds_per_task": 60}],
+            [{"work": "receipt", "seconds_per_task": 90}]
+        ]),
+        "record_gap_minutes" => json!([10, 20]),
         "time_zone" => json!(["Etc/GMT+12", "Pacific/Kiritimati"]),
         _ => panic!("no case shows that the setting {name} does anything"),
     }
@@ -302,6 +308,34 @@ async fn warehouse_outcome(name: &str, demo: &Demo) -> String {
             receive_until(demo, demo.a, day).await.unwrap();
             demo.order("SO-1", None, 1).await.is_ok().to_string()
         }
+        "shifts" | "norms" | "record_gap_minutes" => {
+            let day = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+            let actor = db.actor(org, "secret").await.unwrap().unwrap();
+            let user = db.create_user(&actor, "demo", "Demo", UserRole::Operator, "");
+            let user = user.await.unwrap().id;
+            let mut tx = db.acting_as(user).begin(org).await.unwrap();
+            for minute in [0, 15] {
+                let at = day.and_hms_opt(9, minute, 0).unwrap().and_utc();
+                sqlx::query(
+                    "INSERT INTO movement (organization_id, id, warehouse_id, kind, stock_owner_id,
+                         material_id, to_location_id, quantity, created_at)
+                     VALUES ($1, gen_random_uuid(), $2, 'receipt', $3, $4, $5, 1, $6)",
+                )
+                .bind(org.0)
+                .bind(demo.warehouse.0)
+                .bind(demo.owner.id.0)
+                .bind(demo.item.material_id.0)
+                .bind(demo.a.0)
+                .bind(at)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            }
+            tx.commit().await.unwrap();
+            let days = Days { from: day, to: day };
+            let people = db.performance(org, demo.warehouse, days).await.unwrap();
+            format!("{:?}", people[0].performance)
+        }
         _ => panic!("the setting {name} has values, but nothing is done with them"),
     }
 }
@@ -330,9 +364,6 @@ async fn every_setting_acts(_: PgPoolOptions, options: PgConnectOptions) {
         assert_all_differ(&name, outcomes);
     }
     for name in all_names::<WarehouseSettings>() {
-        if NOT_YET.contains(&&*name) {
-            continue;
-        }
         let mut outcomes = vec![];
         for value in warehouse_case(&name).as_array().unwrap() {
             let owner = match &*name {

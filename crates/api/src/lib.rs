@@ -5,6 +5,7 @@ mod auth;
 mod counts;
 mod deliveries;
 mod error;
+mod labour;
 mod masters;
 mod orders;
 mod stock;
@@ -53,6 +54,7 @@ pub fn router(db: Db, admin_token: &str, private_webhooks: bool) -> Router {
         .merge(access::routes())
         .merge(counts::routes())
         .merge(deliveries::routes())
+        .merge(labour::routes())
         .merge(masters::routes())
         .merge(orders::routes())
         .merge(stock::routes())
