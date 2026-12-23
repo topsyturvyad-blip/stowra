@@ -48,7 +48,13 @@ impl IntoResponse for ApiError {
             }
             Self::Db(DbError::Rule(rule)) => {
                 let status = match rule {
-                    Error::InsufficientStock { .. } => StatusCode::CONFLICT,
+                    Error::InsufficientStock { .. }
+                    | Error::NotEnoughStock { .. }
+                    | Error::PalletElsewhere
+                    | Error::PartialIssue { .. }
+                    | Error::SerialCount { .. }
+                    | Error::SerialUsed { .. }
+                    | Error::NotPossible { .. } => StatusCode::CONFLICT,
                     _ => StatusCode::UNPROCESSABLE_ENTITY,
                 };
                 let mut body = json!(rule);

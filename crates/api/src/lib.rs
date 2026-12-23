@@ -7,15 +7,18 @@ use axum::{
     Router,
     extract::{FromRequest, Path, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
-use stowra_db::{Db, StockFilter, StockRow};
+use stowra_db::{
+    Db, IssueRequest, NotHereRequest, OrderView, PalletMove, PickRequest, ScanRequest, StockFilter,
+    StockRow,
+};
 use stowra_domain::{
-    Action, Item, Location, LocationId, Material, MaterialId, Movement, MovementId, Organization,
-    Quantity, ResolvedLocation, StockOwner, StockOwnerId, StockOwnerSettings, Warehouse,
-    WarehouseId, WarehouseSettings,
+    Action, Error, Item, Location, LocationId, Material, MaterialId, Movement, MovementId,
+    NewOrderLine, Order, OrderId, Organization, OrganizationId, Quantity, ResolvedLocation,
+    StockOwner, StockOwnerId, StockOwnerSettings, Warehouse, WarehouseId, WarehouseSettings,
 };
 
 use auth::{Admin, Tenant};
@@ -48,6 +51,16 @@ pub fn router(db: Db, admin_token: &str) -> Router {
         .route("/v1/stock-owners/{id}/materials", post(create_material))
         .route("/v1/warehouses/{id}/receipts", post(post_receipt))
         .route("/v1/warehouses/{id}/moves", post(post_move))
+        .route("/v1/warehouses/{id}/pallet-moves", post(move_pallet))
+        .route("/v1/warehouses/{id}/corrections", post(post_correction))
+        .route("/v1/warehouses/{id}/orders", post(import_order))
+        .route("/v1/orders/{id}", get(get_order))
+        .route("/v1/orders/{id}/release", post(release_order))
+        .route("/v1/orders/{id}/picks", post(pick))
+        .route("/v1/orders/{id}/not-here", post(not_here))
+        .route("/v1/orders/{id}/serials", post(scan_serials))
+        .route("/v1/orders/{id}/serials/{serial}", delete(remove_serial))
+        .route("/v1/orders/{id}/issue", post(issue_order))
         .route("/v1/locations/{id}/stock", get(stock_by_location))
         .route("/v1/materials/{id}/stock", get(stock_by_material))
         .with_state(App {
@@ -201,11 +214,54 @@ struct NewMove {
     quantity: i64,
     from_location_id: LocationId,
     to_location_id: LocationId,
+    /// Pallet to put the goods on.
+    to_hu: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewCorrection {
+    /// Chosen by the client, so that a repeated request counts once.
+    id: Option<MovementId>,
+    stock_owner_id: StockOwnerId,
+    material_id: MaterialId,
+    hu: Option<String>,
+    batch: Option<String>,
+    expiry: Option<NaiveDate>,
+    location_id: LocationId,
+    /// Pieces to add, or to take away when negative.
+    change: i64,
+    reason: String,
 }
 
 #[derive(Serialize)]
 struct MovementCreated {
     id: MovementId,
+    /// The pallet the goods arrived on; a new one when they left another.
+    hu: Option<String>,
+}
+
+fn item(
+    owner: StockOwnerId,
+    material: MaterialId,
+    hu: Option<String>,
+    batch: Option<String>,
+    expiry: Option<NaiveDate>,
+) -> Result<Item, Error> {
+    let (hu, batch) = (hu.unwrap_or_default(), batch.unwrap_or_default());
+    Item::new(owner, material, &hu, &batch, expiry)
+}
+
+async fn post_movement(
+    app: &App,
+    org: OrganizationId,
+    warehouse: WarehouseId,
+    id: Option<MovementId>,
+    movement: Movement,
+) -> Created<MovementCreated> {
+    let id = id.unwrap_or_else(MovementId::new);
+    let hu = app.db.post_movement(org, warehouse, id, &movement).await?;
+    created(MovementCreated { id, hu })
 }
 
 async fn post_receipt(
@@ -214,13 +270,12 @@ async fn post_receipt(
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<NewReceipt>,
 ) -> Created<MovementCreated> {
-    let id = body.id.unwrap_or_else(MovementId::new);
     let movement = Movement::new(
-        Item::new(
+        item(
             body.stock_owner_id,
             body.material_id,
-            body.hu.as_deref().unwrap_or_default(),
-            body.batch.as_deref().unwrap_or_default(),
+            body.hu,
+            body.batch,
             body.expiry,
         )?,
         Quantity::new(body.quantity)?,
@@ -228,8 +283,7 @@ async fn post_receipt(
             to: body.to_location_id,
         },
     )?;
-    app.db.post_movement(org, warehouse, id, &movement).await?;
-    created(MovementCreated { id })
+    post_movement(&app, org, warehouse, body.id, movement).await
 }
 
 async fn post_move(
@@ -238,13 +292,12 @@ async fn post_move(
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<NewMove>,
 ) -> Created<MovementCreated> {
-    let id = body.id.unwrap_or_else(MovementId::new);
     let movement = Movement::new(
-        Item::new(
+        item(
             body.stock_owner_id,
             body.material_id,
-            body.hu.as_deref().unwrap_or_default(),
-            body.batch.as_deref().unwrap_or_default(),
+            body.hu,
+            body.batch,
             body.expiry,
         )?,
         Quantity::new(body.quantity)?,
@@ -252,9 +305,149 @@ async fn post_move(
             from: body.from_location_id,
             to: body.to_location_id,
         },
+    )?
+    .onto(&body.to_hu.unwrap_or_default())?;
+    post_movement(&app, org, warehouse, body.id, movement).await
+}
+
+async fn post_correction(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(warehouse): Path<WarehouseId>,
+    Json(body): Json<NewCorrection>,
+) -> Created<MovementCreated> {
+    let (at, reason) = (body.location_id, body.reason);
+    let action = if body.change > 0 {
+        Action::CorrectionUp { at, reason }
+    } else {
+        Action::CorrectionDown { at, reason }
+    };
+    let movement = Movement::new(
+        item(
+            body.stock_owner_id,
+            body.material_id,
+            body.hu,
+            body.batch,
+            body.expiry,
+        )?,
+        Quantity::new(body.change.saturating_abs())?,
+        action,
     )?;
-    app.db.post_movement(org, warehouse, id, &movement).await?;
-    created(MovementCreated { id })
+    post_movement(&app, org, warehouse, body.id, movement).await
+}
+
+async fn move_pallet(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(warehouse): Path<WarehouseId>,
+    Json(body): Json<PalletMove>,
+) -> Result<StatusCode, ApiError> {
+    app.db.move_pallet(org, warehouse, &body).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewOrder {
+    stock_owner_id: StockOwnerId,
+    number: String,
+    recipient: String,
+    planned_date: NaiveDate,
+    lines: Vec<NewOrderLine>,
+}
+
+/// 201 for a new order, 200 with the existing one for a number seen before.
+async fn import_order(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(warehouse): Path<WarehouseId>,
+    Json(body): Json<NewOrder>,
+) -> Created<OrderView> {
+    let owner = app.db.stock_owner(org, body.stock_owner_id).await?;
+    let order = Order::new(
+        warehouse,
+        &owner,
+        &body.number,
+        &body.recipient,
+        body.planned_date,
+        &body.lines,
+    )?;
+    let (id, new) = app.db.import_order(org, &order).await?;
+    let status = if new {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, axum::Json(app.db.order(org, id).await?)))
+}
+
+/// Every step of an order answers with the order as it is now.
+type OrderAnswer = Result<axum::Json<OrderView>, ApiError>;
+
+async fn get_order(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(order): Path<OrderId>,
+) -> OrderAnswer {
+    Ok(axum::Json(app.db.order(org, order).await?))
+}
+
+async fn release_order(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(order): Path<OrderId>,
+) -> OrderAnswer {
+    app.db.release_order(org, order).await?;
+    Ok(axum::Json(app.db.order(org, order).await?))
+}
+
+async fn pick(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(order): Path<OrderId>,
+    Json(body): Json<PickRequest>,
+) -> OrderAnswer {
+    app.db.pick(org, order, &body).await?;
+    Ok(axum::Json(app.db.order(org, order).await?))
+}
+
+async fn not_here(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(order): Path<OrderId>,
+    Json(body): Json<NotHereRequest>,
+) -> OrderAnswer {
+    app.db.not_here(org, order, &body).await?;
+    Ok(axum::Json(app.db.order(org, order).await?))
+}
+
+async fn scan_serials(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(order): Path<OrderId>,
+    Json(body): Json<ScanRequest>,
+) -> OrderAnswer {
+    app.db.scan_serials(org, order, &body).await?;
+    Ok(axum::Json(app.db.order(org, order).await?))
+}
+
+async fn remove_serial(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path((order, serial)): Path<(OrderId, String)>,
+) -> OrderAnswer {
+    app.db.remove_serial(org, order, &serial).await?;
+    Ok(axum::Json(app.db.order(org, order).await?))
+}
+
+async fn issue_order(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(order): Path<OrderId>,
+    Json(body): Json<IssueRequest>,
+) -> OrderAnswer {
+    app.db.issue_order(org, order, &body).await?;
+    Ok(axum::Json(app.db.order(org, order).await?))
 }
 
 async fn stock_by_location(

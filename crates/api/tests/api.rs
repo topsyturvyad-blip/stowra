@@ -145,3 +145,110 @@ async fn wrong_tokens_and_bad_json_are_refused(_: PgPoolOptions, options: PgConn
     assert_eq!((status, &error["code"]), (422, &json!("bad_request")));
     db.close().await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn an_order_from_import_to_issue(_: PgPoolOptions, options: PgConnectOptions) {
+    let db = Db::connect(options).await.unwrap();
+    let app = router(db.clone(), ADMIN);
+    let org = create(&app, ADMIN, "/v1/organizations", json!({"name": "Demo"})).await;
+    let key = org["api_key"].as_str().unwrap();
+    let other = create(&app, ADMIN, "/v1/organizations", json!({"name": "Other"})).await;
+    let other = other["api_key"].as_str().unwrap();
+    let warehouse = create(&app, key, "/v1/warehouses", json!({"name": "Main"})).await;
+    let in_warehouse = |what: &str| format!("/v1/warehouses/{}/{what}", id(&warehouse));
+    let settings = json!({"serials": "required_at_issue", "serials_scanned_by": "both"});
+    let owner = json!({"name": "Demo Shop", "settings": settings});
+    let owner = create(&app, key, "/v1/stock-owners", owner).await;
+    let materials = format!("/v1/stock-owners/{}/materials", id(&owner));
+    let material = json!({"code": "LAMP", "name": "Lamp"});
+    let material = create(&app, key, &materials, material).await;
+    let mut places = vec![];
+    for code in ["A-01-00-1", "A-01-10-1", "SHIPPING"] {
+        places.push(create(&app, key, &in_warehouse("locations"), json!({"code": code})).await);
+    }
+    let [rack, upper, shipping] = &places[..] else {
+        unreachable!()
+    };
+    let goods = |more: Value| {
+        let mut body = json!({"stock_owner_id": id(&owner), "material_id": id(&material)});
+        let more = more.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(more);
+        body
+    };
+
+    let receipt = goods(json!({"to_location_id": id(rack), "hu": "P1", "quantity": 3}));
+    create(&app, key, &in_warehouse("receipts"), receipt).await;
+    let pallet = json!({"stock_owner_id": id(&owner), "hu": "P1", "to_location_id": id(upper)});
+    let (status, _) = call(&app, key, &in_warehouse("pallet-moves"), pallet).await;
+    assert_eq!(status, 204);
+    for (change, status) in [(0, 422), (-9, 409), (-1, 201)] {
+        let correction = json!({"location_id": id(upper), "hu": "P1", "change": change,
+                                "reason": "damaged"});
+        let answer = call(&app, key, &in_warehouse("corrections"), goods(correction)).await;
+        assert_eq!(answer.0, status, "{}", answer.1);
+    }
+
+    let mut order = json!({
+        "stock_owner_id": id(&owner), "number": "SO-1", "recipient": "Demo Client",
+        "planned_date": "2030-01-01", "lines": [{"material": "lamp", "quantity": 3}],
+    });
+    let orders = in_warehouse("orders");
+    let (status, error) = call(&app, key, &orders, order.clone()).await;
+    assert_eq!((status, &error["code"]), (409, &json!("not_enough_stock")));
+    assert_eq!(error["lines"][0]["available"], 2);
+    order["lines"][0]["quantity"] = json!(2);
+    let imported = create(&app, key, &orders, order.clone()).await;
+    let (status, again) = call(&app, key, &orders, order.clone()).await;
+    assert_eq!((status, &again), (200, &imported));
+    order["number"] = json!("SO-2");
+    order["lines"][0]["material"] = json!("chair");
+    let (status, error) = call(&app, key, &orders, order).await;
+    assert_eq!((status, &error["code"]), (422, &json!("unknown_material")));
+
+    let path = format!("/v1/orders/{}", id(&imported));
+    let step = |what: &str| format!("{path}/{what}");
+    let line = id(&imported["lines"][0]);
+    let pick = json!({"reservation_id": id(&imported["reservations"][0]), "quantity": 2,
+                      "to_location_id": id(shipping)});
+    let scan = |serial: &str| json!({"order_line_id": line, "scanned_by": "operator", "serials": [serial]});
+
+    // Another organization cannot see the order or do anything with it.
+    let not_here = json!({"reservation_id": pick["reservation_id"]});
+    for (path, body) in [
+        (path.clone(), Value::Null),
+        (step("release"), json!({})),
+        (step("picks"), pick.clone()),
+        (step("not-here"), not_here),
+        (step("serials"), scan("S1")),
+        (step("issue"), json!({})),
+    ] {
+        assert_eq!(call(&app, other, &path, body).await.0, 404, "{path}");
+    }
+
+    let (status, picked) = call(&app, key, &step("picks"), pick).await;
+    assert_eq!(
+        (status, &picked["reservations"][0]["picked"]),
+        (200, &json!(true))
+    );
+    for serial in ["S1", "S/2", "S3"] {
+        let expected = if serial == "S3" { 409 } else { 200 };
+        assert_eq!(
+            call(&app, key, &step("serials"), scan(serial)).await.0,
+            expected
+        );
+    }
+    let request = Request::delete(step("serials/S%2F2"))
+        .header(header::AUTHORIZATION, format!("Bearer {key}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.clone().oneshot(request).await.unwrap().status(), 200);
+    let (status, error) = call(&app, key, &step("issue"), json!({})).await;
+    assert_eq!((status, &error["code"]), (409, &json!("serial_count")));
+    call(&app, key, &step("serials"), scan("S3")).await;
+    let (status, issued) = call(&app, key, &step("issue"), json!({})).await;
+    assert_eq!((status, &issued["status"]), (200, &json!("issued")));
+    assert_eq!(issued["lines"][0]["issued"], 2);
+    let at = format!("/v1/locations/{}/stock", id(shipping));
+    assert_eq!(call(&app, key, &at, Value::Null).await, (200, json!([])));
+    db.close().await;
+}
