@@ -2,7 +2,7 @@
 
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::Path,
     http::StatusCode,
     routing::{get, post},
 };
@@ -11,7 +11,10 @@ use serde::Deserialize;
 use stowra_db::*;
 use stowra_domain::*;
 
-use crate::{Answer, App, Created, Json, auth::Tenant};
+use crate::{
+    Answer, App, Created, Json,
+    auth::{Import, Read, Work},
+};
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
@@ -42,12 +45,11 @@ struct NewDelivery {
 
 /// 201 for a new delivery, 200 with the existing one for a number seen before.
 async fn import_delivery(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Import { org, db }: Import,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<NewDelivery>,
 ) -> Created<DeliveryView> {
-    let owner = app.db.stock_owner(org, body.stock_owner_id).await?;
+    let owner = db.stock_owner(org, body.stock_owner_id).await?;
     let mut lines = body.lines;
     if let Some(table) = &body.table {
         let columns = body.columns.as_ref();
@@ -62,13 +64,13 @@ async fn import_delivery(
         body.planned_date,
         &lines,
     )?;
-    let (id, new) = app.db.import_delivery(org, &delivery).await?;
+    let (id, new) = db.import_delivery(org, &delivery).await?;
     let status = if new {
         StatusCode::CREATED
     } else {
         StatusCode::OK
     };
-    Ok((status, axum::Json(app.db.delivery(org, id).await?)))
+    Ok((status, axum::Json(db.delivery(org, id).await?)))
 }
 
 #[derive(Deserialize)]
@@ -80,47 +82,39 @@ struct Preview {
 
 /// Shows how a table would be read, without saving anything.
 async fn preview(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Read { org, db }: Read,
     Path(owner): Path<StockOwnerId>,
     Json(body): Json<Preview>,
 ) -> Answer<Vec<NewDeliveryLine>> {
-    let settings = app.db.stock_owner(org, owner).await?.settings;
+    let settings = db.stock_owner(org, owner).await?.settings;
     let columns = body.columns.unwrap_or(settings.delivery_columns);
     Ok(axum::Json(columns.read(&body.table)?))
 }
 
-async fn get_delivery(
-    Tenant(org): Tenant,
-    State(app): State<App>,
-    Path(id): Path<DeliveryId>,
-) -> Answer<DeliveryView> {
-    Ok(axum::Json(app.db.delivery(org, id).await?))
+async fn get_delivery(Read { org, db }: Read, Path(id): Path<DeliveryId>) -> Answer<DeliveryView> {
+    Ok(axum::Json(db.delivery(org, id).await?))
 }
 
 async fn receive(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(id): Path<DeliveryId>,
     Json(body): Json<ReceiveRequest>,
 ) -> Answer<DeliveryView> {
-    app.db.receive(org, id, &body).await?;
-    Ok(axum::Json(app.db.delivery(org, id).await?))
+    db.receive(org, id, &body).await?;
+    Ok(axum::Json(db.delivery(org, id).await?))
 }
 
 async fn close_delivery(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(id): Path<DeliveryId>,
 ) -> Answer<DeliveryView> {
-    app.db.close_delivery(org, id).await?;
-    Ok(axum::Json(app.db.delivery(org, id).await?))
+    db.close_delivery(org, id).await?;
+    Ok(axum::Json(db.delivery(org, id).await?))
 }
 
 async fn putaway(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Read { org, db }: Read,
     Path(warehouse): Path<WarehouseId>,
 ) -> Answer<Vec<PutawayRow>> {
-    Ok(axum::Json(app.db.putaway(org, warehouse).await?))
+    Ok(axum::Json(db.putaway(org, warehouse).await?))
 }

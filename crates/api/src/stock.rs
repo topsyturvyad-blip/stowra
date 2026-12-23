@@ -2,7 +2,7 @@
 
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::Path,
     http::StatusCode,
     routing::{get, post},
 };
@@ -11,7 +11,12 @@ use serde::{Deserialize, Serialize};
 use stowra_db::*;
 use stowra_domain::*;
 
-use crate::{Answer, App, Created, Json, auth::Tenant, created, error::ApiError};
+use crate::{
+    Answer, App, Created, Json,
+    auth::{Manage, Read, Work},
+    created,
+    error::ApiError,
+};
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
@@ -89,20 +94,19 @@ fn item(
 }
 
 async fn post_movement(
-    app: &App,
+    db: &Db,
     org: OrganizationId,
     warehouse: WarehouseId,
     id: Option<MovementId>,
     movement: Movement,
 ) -> Created<MovementCreated> {
     let id = id.unwrap_or_else(MovementId::new);
-    let hu = app.db.post_movement(org, warehouse, id, &movement).await?;
+    let hu = db.post_movement(org, warehouse, id, &movement).await?;
     created(MovementCreated { id, hu })
 }
 
 async fn post_receipt(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<NewReceipt>,
 ) -> Created<MovementCreated> {
@@ -119,12 +123,11 @@ async fn post_receipt(
             to: body.to_location_id,
         },
     )?;
-    post_movement(&app, org, warehouse, body.id, movement).await
+    post_movement(&db, org, warehouse, body.id, movement).await
 }
 
 async fn post_move(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<NewMove>,
 ) -> Created<MovementCreated> {
@@ -143,12 +146,11 @@ async fn post_move(
         },
     )?
     .onto(&body.to_hu.unwrap_or_default())?;
-    post_movement(&app, org, warehouse, body.id, movement).await
+    post_movement(&db, org, warehouse, body.id, movement).await
 }
 
 async fn post_correction(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Manage { org, db }: Manage,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<NewCorrection>,
 ) -> Created<MovementCreated> {
@@ -169,35 +171,28 @@ async fn post_correction(
         Quantity::new(body.change.saturating_abs())?,
         action,
     )?;
-    post_movement(&app, org, warehouse, body.id, movement).await
+    post_movement(&db, org, warehouse, body.id, movement).await
 }
 
 async fn move_pallet(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<PalletMove>,
 ) -> Result<StatusCode, ApiError> {
-    app.db.move_pallet(org, warehouse, &body).await?;
+    db.move_pallet(org, warehouse, &body).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn stock_by_location(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Read { org, db }: Read,
     Path(id): Path<LocationId>,
 ) -> Answer<Vec<StockRow>> {
-    Ok(axum::Json(
-        app.db.stock(org, StockFilter::Location(id)).await?,
-    ))
+    Ok(axum::Json(db.stock(org, StockFilter::Location(id)).await?))
 }
 
 async fn stock_by_material(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Read { org, db }: Read,
     Path(id): Path<MaterialId>,
 ) -> Answer<Vec<StockRow>> {
-    Ok(axum::Json(
-        app.db.stock(org, StockFilter::Material(id)).await?,
-    ))
+    Ok(axum::Json(db.stock(org, StockFilter::Material(id)).await?))
 }

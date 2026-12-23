@@ -6,7 +6,7 @@ use stowra_db::{
 };
 use stowra_domain::{
     Action, BatchTracking, Error, MovementId, PalletUse, ProcessSteps, Role, SerialTracking, Step,
-    StockOwnerSettings,
+    StockOwnerSettings, UserRole,
 };
 
 mod common;
@@ -185,6 +185,15 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     };
     let ours = Demo::with(&db, settings).await;
     let theirs = Demo::new(&db).await;
+    let actor = db.actor(ours.org, "secret").await.unwrap().unwrap();
+    let hash = "not a real hash";
+    db.create_user(&actor, "Demo", "Demo User", UserRole::Operator, hash)
+        .await
+        .unwrap();
+    let events = ["order.new".to_string()];
+    db.create_webhook(ours.org, "https://example.com", &events, "key")
+        .await
+        .unwrap();
     ours.receive(5).await;
     let order = ours.order("SO-1", None, 1).await.unwrap();
     ours.scan(&order, Role::Operator, &["S1"]).await.unwrap();
@@ -243,7 +252,7 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     .fetch_all(&mut *tx)
     .await
     .unwrap();
-    assert!(tables.len() >= 20);
+    assert!(tables.len() >= 25);
     for (table, protected) in tables {
         assert!(protected, "{table} has no row level security");
         // Asks for the other organization by name; the database must refuse.
@@ -294,13 +303,21 @@ async fn application_cannot_rewrite_history(_: PgPoolOptions, options: PgConnect
         "DELETE FROM movement",
         "UPDATE stock SET quantity = 99",
         "DELETE FROM stock",
+        "UPDATE audit SET actor = NULL",
+        "DELETE FROM audit",
+        "INSERT INTO audit (organization_id, action, record, changes)
+         VALUES (current_organization(), 'insert', 'forged', '{}')",
     ] {
         let mut tx = db.begin(demo.org).await.unwrap();
         assert!(sqlx::query(sql).execute(&mut *tx).await.is_err(), "{sql}");
     }
     // Not even the owner of the tables can.
     let owner = PgPoolOptions::new().connect_with(options).await.unwrap();
-    for sql in ["UPDATE movement SET quantity = 1", "TRUNCATE movement"] {
+    for sql in [
+        "UPDATE movement SET quantity = 1",
+        "TRUNCATE movement",
+        "TRUNCATE audit",
+    ] {
         assert!(sqlx::query(sql).execute(&owner).await.is_err(), "{sql}");
     }
     owner.close().await;

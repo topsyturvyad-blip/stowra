@@ -61,3 +61,17 @@ Several orders with different recipients collected together, split by order, wav
 - Changed material code rules are applied to existing codes. If two materials would become one, the change is refused.
 - Changed warehouse settings are refused while goods stand where the new layout has no place. Empty old locations stay in the list, but nothing can be put there.
 - Labels number the pallets of an order; everything loose counts as one package.
+
+## Step 7: access and events
+
+Users with roles, sessions, API keys with permissions, the audit log, the stock ledger with authors, and webhooks.
+
+- Permissions: `read`, `work`, `import`, `manage`, `audit`, `users`. Owner has all; admin all but `users`; operator `read` and `work`; auditor `read` and `audit`. Corrections, settings and closing a stock count need `manage`, so an operator cannot do them.
+- Nobody can give away rights they do not have. The account always keeps one active owner.
+- A session lasts 24 hours. Ten wrong passwords in a row lock the user for 15 minutes; an owner can unlock.
+- Logging in needs the organization's id, because the database shows no organization to somebody who has not named it. The phone app should keep it from an invitation link or QR code.
+- The audit log is written by the database itself, so no code path can forget it. It never contains passwords, tokens or webhook secrets.
+- A user scans serial numbers in their own role; only an API key says for whom it scans.
+- Webhooks are written in the same transaction as the change (outbox) and sent by a worker inside the server: 10 attempts over about three days, signed with HMAC-SHA256. An event can come twice, with the same `id`, and the order is not guaranteed.
+- A webhook must be https and may not lead to a private address, also not through its name. `STOWRA_PRIVATE_WEBHOOKS=1` lifts that for local work.
+- The worker logs in to the database as `stowra_worker`, which sees webhooks of all organizations and nothing else.

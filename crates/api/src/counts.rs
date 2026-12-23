@@ -2,7 +2,7 @@
 
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::Path,
     http::header,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -10,7 +10,12 @@ use axum::{
 use stowra_db::*;
 use stowra_domain::*;
 
-use crate::{Answer, App, Created, Json, auth::Tenant, created, error::ApiError};
+use crate::{
+    Answer, App, Created, Json,
+    auth::{Manage, Read, Work},
+    created,
+    error::ApiError,
+};
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
@@ -22,49 +27,38 @@ pub(crate) fn routes() -> Router<App> {
 }
 
 async fn open_count(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Manage { org, db }: Manage,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<NewCount>,
 ) -> Created<CountView> {
-    let id = app.db.open_count(org, warehouse, &body).await?;
-    created(app.db.count(org, id).await?)
+    let id = db.open_count(org, warehouse, &body).await?;
+    created(db.count(org, id).await?)
 }
 
-async fn get_count(
-    Tenant(org): Tenant,
-    State(app): State<App>,
-    Path(count): Path<CountId>,
-) -> Answer<CountView> {
-    Ok(axum::Json(app.db.count(org, count).await?))
+async fn get_count(Read { org, db }: Read, Path(count): Path<CountId>) -> Answer<CountView> {
+    Ok(axum::Json(db.count(org, count).await?))
 }
 
 async fn count_place(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(count): Path<CountId>,
     Json(body): Json<CountedPlace>,
 ) -> Answer<CountView> {
-    app.db.count_place(org, count, &body).await?;
-    Ok(axum::Json(app.db.count(org, count).await?))
+    db.count_place(org, count, &body).await?;
+    Ok(axum::Json(db.count(org, count).await?))
 }
 
-async fn close_count(
-    Tenant(org): Tenant,
-    State(app): State<App>,
-    Path(count): Path<CountId>,
-) -> Answer<CountView> {
-    app.db.close_count(org, count).await?;
-    Ok(axum::Json(app.db.count(org, count).await?))
+async fn close_count(Manage { org, db }: Manage, Path(count): Path<CountId>) -> Answer<CountView> {
+    db.close_count(org, count).await?;
+    Ok(axum::Json(db.count(org, count).await?))
 }
 
 /// The lines that are not right, as a file for a spreadsheet.
 async fn differences(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Read { org, db }: Read,
     Path(count): Path<CountId>,
 ) -> Result<Response, ApiError> {
-    let count = app.db.count(org, count).await?;
+    let count = db.count(org, count).await?;
     let csv = differences_csv(&count.lines);
     let headers = [
         (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),

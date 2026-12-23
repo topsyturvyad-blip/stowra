@@ -1,7 +1,7 @@
 use std::env;
 
 use sqlx::postgres::PgConnectOptions;
-use stowra_api::router;
+use stowra_api::{router, send_forever};
 use stowra_db::Db;
 
 #[tokio::main]
@@ -17,6 +17,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = Db::connect(options).await?;
     let listener = tokio::net::TcpListener::bind(&address).await?;
     println!("listening on http://{}", listener.local_addr()?);
-    axum::serve(listener, router(db, &admin_token)).await?;
+    let private_webhooks = env::var("STOWRA_PRIVATE_WEBHOOKS").is_ok_and(|value| value == "1");
+    tokio::spawn(send_forever(db.clone(), private_webhooks));
+    axum::serve(listener, router(db, &admin_token, private_webhooks)).await?;
     Ok(())
 }

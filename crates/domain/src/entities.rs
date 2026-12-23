@@ -5,6 +5,10 @@ use crate::{
     WarehouseSettings, text,
 };
 
+pub fn clean_name(name: &str) -> Result<String, Error> {
+    text::required("name", name)
+}
+
 /// The tenant. Everything else belongs to exactly one organization.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Organization {

@@ -12,7 +12,7 @@ use stowra_domain::*;
 
 use crate::{
     Answer, App, Created, Json,
-    auth::{self, Admin, Tenant},
+    auth::{self, Admin, Import, Manage, Read, Work},
     created,
     error::ApiError,
 };
@@ -63,7 +63,7 @@ async fn create_organization(
     Json(body): Json<NewOrganization>,
 ) -> Created<OrganizationCreated> {
     let organization = Organization::new(&body.name)?;
-    let api_key = auth::new_api_key(organization.id);
+    let api_key = auth::new_token(organization.id);
     app.db.create_organization(&organization, &api_key).await?;
     created(OrganizationCreated {
         organization,
@@ -80,12 +80,11 @@ struct NewWarehouse {
 }
 
 async fn create_warehouse(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Manage { org, db }: Manage,
     Json(body): Json<NewWarehouse>,
 ) -> Created<Warehouse> {
     let warehouse = Warehouse::new(org, &body.name, body.settings)?;
-    app.db.create_warehouse(&warehouse).await?;
+    db.create_warehouse(&warehouse).await?;
     created(warehouse)
 }
 
@@ -98,12 +97,11 @@ struct NewStockOwner {
 }
 
 async fn create_stock_owner(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Manage { org, db }: Manage,
     Json(body): Json<NewStockOwner>,
 ) -> Created<StockOwner> {
     let owner = StockOwner::new(org, &body.name, body.settings)?;
-    app.db.create_stock_owner(&owner).await?;
+    db.create_stock_owner(&owner).await?;
     created(owner)
 }
 
@@ -122,14 +120,13 @@ struct PlaceView {
 }
 
 async fn create_location(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Manage { org, db }: Manage,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<NewLocation>,
 ) -> Created<PlaceView> {
-    let warehouse = app.db.warehouse(org, warehouse).await?;
+    let warehouse = db.warehouse(org, warehouse).await?;
     let location = Location::new(&warehouse, &body.code)?;
-    app.db.create_location(&location).await?;
+    db.create_location(&location).await?;
     created(PlaceView {
         id: location.id,
         warehouse_id: location.warehouse_id,
@@ -145,83 +142,74 @@ struct NewMaterial {
 }
 
 async fn create_material(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Import { org, db }: Import,
     Path(owner): Path<StockOwnerId>,
     Json(body): Json<NewMaterial>,
 ) -> Created<Material> {
-    let owner = app.db.stock_owner(org, owner).await?;
+    let owner = db.stock_owner(org, owner).await?;
     let material = Material::new(&owner, &body.code, &body.name)?;
-    app.db.create_material(&material).await?;
+    db.create_material(&material).await?;
     created(material)
 }
 
-async fn list_warehouses(Tenant(org): Tenant, State(app): State<App>) -> Answer<Vec<Warehouse>> {
-    Ok(axum::Json(app.db.warehouses(org).await?))
+async fn list_warehouses(Read { org, db }: Read) -> Answer<Vec<Warehouse>> {
+    Ok(axum::Json(db.warehouses(org).await?))
 }
 
-async fn list_stock_owners(Tenant(org): Tenant, State(app): State<App>) -> Answer<Vec<StockOwner>> {
-    Ok(axum::Json(app.db.stock_owners(org).await?))
+async fn list_stock_owners(Read { org, db }: Read) -> Answer<Vec<StockOwner>> {
+    Ok(axum::Json(db.stock_owners(org).await?))
 }
 
 async fn list_locations(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Read { org, db }: Read,
     Path(warehouse): Path<WarehouseId>,
     Query(page): Query<Page>,
 ) -> Answer<Vec<LocationRow>> {
-    Ok(axum::Json(app.db.locations(org, warehouse, &page).await?))
+    Ok(axum::Json(db.locations(org, warehouse, &page).await?))
 }
 
 async fn list_materials(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Read { org, db }: Read,
     Path(owner): Path<StockOwnerId>,
     Query(page): Query<Page>,
 ) -> Answer<Vec<MaterialRow>> {
-    Ok(axum::Json(app.db.materials(org, owner, &page).await?))
+    Ok(axum::Json(db.materials(org, owner, &page).await?))
 }
 
 /// Settings left out go back to their defaults.
 async fn change_warehouse(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Manage { org, db }: Manage,
     Path(id): Path<WarehouseId>,
     Json(body): Json<WarehouseSettings>,
 ) -> Answer<Warehouse> {
-    app.db.change_warehouse_settings(org, id, &body).await?;
-    Ok(axum::Json(app.db.warehouse(org, id).await?))
+    db.change_warehouse_settings(org, id, &body).await?;
+    Ok(axum::Json(db.warehouse(org, id).await?))
 }
 
 /// Settings left out go back to their defaults.
 async fn change_stock_owner(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Manage { org, db }: Manage,
     Path(id): Path<StockOwnerId>,
     Json(body): Json<StockOwnerSettings>,
 ) -> Answer<StockOwner> {
-    app.db.change_stock_owner_settings(org, id, &body).await?;
-    Ok(axum::Json(app.db.stock_owner(org, id).await?))
+    db.change_stock_owner_settings(org, id, &body).await?;
+    Ok(axum::Json(db.stock_owner(org, id).await?))
 }
 
 async fn change_units(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Import { org, db }: Import,
     Path(id): Path<MaterialId>,
     Json(body): Json<Vec<Unit>>,
 ) -> Answer<Vec<Unit>> {
-    Ok(axum::Json(
-        app.db.change_material_units(org, id, &body).await?,
-    ))
+    Ok(axum::Json(db.change_material_units(org, id, &body).await?))
 }
 
 async fn set_pallet_size(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<PalletSizeRequest>,
 ) -> Result<StatusCode, ApiError> {
-    app.db.set_pallet_size(org, warehouse, &body).await?;
+    db.set_pallet_size(org, warehouse, &body).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -235,13 +223,11 @@ struct EnteredLocation {
 
 /// Turns what an operator scanned or typed into a location.
 async fn find_location(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Read { org, db }: Read,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<EnteredLocation>,
 ) -> Answer<PlaceView> {
-    let found = app
-        .db
+    let found = db
         .find_location(org, warehouse, &body.code, body.scanned)
         .await?;
     Ok(axum::Json(PlaceView {

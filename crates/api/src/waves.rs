@@ -2,13 +2,17 @@
 
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::Path,
     routing::{get, post},
 };
 use stowra_db::*;
 use stowra_domain::*;
 
-use crate::{Answer, App, Created, Json, auth::Tenant, created};
+use crate::{
+    Answer, App, Created, Json,
+    auth::{Read, Work},
+    created,
+};
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
@@ -20,48 +24,37 @@ pub(crate) fn routes() -> Router<App> {
 }
 
 async fn create_wave(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<NewWave>,
 ) -> Created<WaveView> {
-    let id = app.db.create_wave(org, warehouse, &body).await?;
-    created(app.db.wave(org, id).await?)
+    let id = db.create_wave(org, warehouse, &body).await?;
+    created(db.wave(org, id).await?)
 }
 
-async fn get_wave(
-    Tenant(org): Tenant,
-    State(app): State<App>,
-    Path(wave): Path<WaveId>,
-) -> Answer<WaveView> {
-    Ok(axum::Json(app.db.wave(org, wave).await?))
+async fn get_wave(Read { org, db }: Read, Path(wave): Path<WaveId>) -> Answer<WaveView> {
+    Ok(axum::Json(db.wave(org, wave).await?))
 }
 
 async fn collect(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(wave): Path<WaveId>,
     Json(body): Json<CollectRequest>,
 ) -> Answer<WaveView> {
-    app.db.collect(org, wave, &body).await?;
-    Ok(axum::Json(app.db.wave(org, wave).await?))
+    db.collect(org, wave, &body).await?;
+    Ok(axum::Json(db.wave(org, wave).await?))
 }
 
 async fn distribute(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(wave): Path<WaveId>,
     Json(body): Json<DistributeRequest>,
 ) -> Answer<WaveView> {
-    app.db.distribute(org, wave, &body).await?;
-    Ok(axum::Json(app.db.wave(org, wave).await?))
+    db.distribute(org, wave, &body).await?;
+    Ok(axum::Json(db.wave(org, wave).await?))
 }
 
-async fn close_wave(
-    Tenant(org): Tenant,
-    State(app): State<App>,
-    Path(wave): Path<WaveId>,
-) -> Answer<WaveView> {
-    app.db.close_wave(org, wave).await?;
-    Ok(axum::Json(app.db.wave(org, wave).await?))
+async fn close_wave(Work { org, db }: Work, Path(wave): Path<WaveId>) -> Answer<WaveView> {
+    db.close_wave(org, wave).await?;
+    Ok(axum::Json(db.wave(org, wave).await?))
 }

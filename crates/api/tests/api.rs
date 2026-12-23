@@ -49,7 +49,7 @@ fn id(value: &Value) -> &str {
 #[sqlx::test(migrations = false)]
 async fn receive_move_and_look_up_stock(_: PgPoolOptions, options: PgConnectOptions) {
     let db = Db::connect(options).await.unwrap();
-    let app = router(db.clone(), ADMIN);
+    let app = router(db.clone(), ADMIN, true);
     assert_eq!(call(&app, "", "/health", Value::Null).await.0, 200);
 
     let org = create(&app, ADMIN, "/v1/organizations", json!({"name": "Demo"})).await;
@@ -126,7 +126,7 @@ async fn receive_move_and_look_up_stock(_: PgPoolOptions, options: PgConnectOpti
 #[sqlx::test(migrations = false)]
 async fn wrong_tokens_and_bad_json_are_refused(_: PgPoolOptions, options: PgConnectOptions) {
     let db = Db::connect(options).await.unwrap();
-    let app = router(db.clone(), ADMIN);
+    let app = router(db.clone(), ADMIN, true);
     let name = json!({"name": "Demo"});
     let org = create(&app, ADMIN, "/v1/organizations", name.clone()).await;
     let key = org["api_key"].as_str().unwrap();
@@ -154,7 +154,7 @@ async fn wrong_tokens_and_bad_json_are_refused(_: PgPoolOptions, options: PgConn
 #[sqlx::test(migrations = false)]
 async fn an_order_from_import_to_issue(_: PgPoolOptions, options: PgConnectOptions) {
     let db = Db::connect(options).await.unwrap();
-    let app = router(db.clone(), ADMIN);
+    let app = router(db.clone(), ADMIN, true);
     let org = create(&app, ADMIN, "/v1/organizations", json!({"name": "Demo"})).await;
     let key = org["api_key"].as_str().unwrap();
     let other = create(&app, ADMIN, "/v1/organizations", json!({"name": "Other"})).await;
@@ -261,7 +261,7 @@ async fn an_order_from_import_to_issue(_: PgPoolOptions, options: PgConnectOptio
 #[sqlx::test(migrations = false)]
 async fn a_delivery_from_paste_to_close(_: PgPoolOptions, options: PgConnectOptions) {
     let db = Db::connect(options).await.unwrap();
-    let app = router(db.clone(), ADMIN);
+    let app = router(db.clone(), ADMIN, true);
     let org = create(&app, ADMIN, "/v1/organizations", json!({"name": "Demo"})).await;
     let key = org["api_key"].as_str().unwrap();
     let other = create(&app, ADMIN, "/v1/organizations", json!({"name": "Other"})).await;
@@ -318,7 +318,7 @@ async fn a_delivery_from_paste_to_close(_: PgPoolOptions, options: PgConnectOpti
 #[sqlx::test(migrations = false)]
 async fn a_wave_over_http(_: PgPoolOptions, options: PgConnectOptions) {
     let db = Db::connect(options).await.unwrap();
-    let app = router(db.clone(), ADMIN);
+    let app = router(db.clone(), ADMIN, true);
     let org = create(&app, ADMIN, "/v1/organizations", json!({"name": "Demo"})).await;
     let key = org["api_key"].as_str().unwrap();
     let other = create(&app, ADMIN, "/v1/organizations", json!({"name": "Other"})).await;
@@ -381,7 +381,7 @@ async fn a_wave_over_http(_: PgPoolOptions, options: PgConnectOptions) {
 #[sqlx::test(migrations = false)]
 async fn a_count_and_found_goods_over_http(_: PgPoolOptions, options: PgConnectOptions) {
     let db = Db::connect(options).await.unwrap();
-    let app = router(db.clone(), ADMIN);
+    let app = router(db.clone(), ADMIN, true);
     let org = create(&app, ADMIN, "/v1/organizations", json!({"name": "Demo"})).await;
     let key = org["api_key"].as_str().unwrap();
     let other = create(&app, ADMIN, "/v1/organizations", json!({"name": "Other"})).await;
@@ -442,7 +442,7 @@ async fn a_count_and_found_goods_over_http(_: PgPoolOptions, options: PgConnectO
 #[sqlx::test(migrations = false)]
 async fn settings_steps_and_papers_over_http(_: PgPoolOptions, options: PgConnectOptions) {
     let db = Db::connect(options).await.unwrap();
-    let app = router(db.clone(), ADMIN);
+    let app = router(db.clone(), ADMIN, true);
     let org = create(&app, ADMIN, "/v1/organizations", json!({"name": "Demo"})).await;
     let key = org["api_key"].as_str().unwrap();
     let other = create(&app, ADMIN, "/v1/organizations", json!({"name": "Other"})).await;

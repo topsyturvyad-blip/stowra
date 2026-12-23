@@ -1,6 +1,7 @@
 //! PostgreSQL storage. Every query runs inside [`Db::begin`], which tells the
 //! database whose data the transaction may touch.
 
+mod access;
 mod counts;
 mod deliveries;
 mod masters;
@@ -8,6 +9,7 @@ mod orders;
 mod papers;
 mod stock;
 mod waves;
+mod webhooks;
 mod work;
 
 use sqlx::{
@@ -16,10 +18,13 @@ use sqlx::{
     types::Json,
 };
 use stowra_domain::{
-    Location, Material, Organization, OrganizationId, StockOwner, StockOwnerId, StockOwnerSettings,
-    Warehouse, WarehouseId, WarehouseSettings,
+    Location, Material, Organization, OrganizationId, Permission, StockOwner, StockOwnerId,
+    StockOwnerSettings, Warehouse, WarehouseId, WarehouseSettings,
 };
 
+pub use access::{
+    Actor, ApiKeyView, AuditRow, HistoryFilter, LoginCheck, MovementRow, UserChange, UserView,
+};
 pub use counts::{CountLineView, CountPlaceView, CountView, CountedLine, CountedPlace, NewCount};
 pub use deliveries::{DeliveryLineView, DeliveryView, PutawayRow, ReceiveLine, ReceiveRequest};
 pub use masters::{LocationRow, MaterialRow, Page, PalletSizeRequest};
@@ -32,6 +37,7 @@ pub use stock::{PalletMove, StockFilter, StockRow};
 pub use waves::{
     CollectLine, CollectRequest, DistributeRequest, NewWave, ToDistribute, WaveOrder, WaveView,
 };
+pub use webhooks::{EVENTS, Outgoing, WebhookDeliveryView, WebhookView};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -56,6 +62,7 @@ impl From<sqlx::Error> for DbError {
                 Some("stock_owner") => "stock owner",
                 Some("location") => "location",
                 Some("material") => "material",
+                Some("app_user") => "login",
                 Some("movement") => "a movement with this id",
                 _ => "record",
             })
@@ -74,6 +81,10 @@ pub(crate) type Result<T> = std::result::Result<T, DbError>;
 #[derive(Clone)]
 pub struct Db {
     pool: PgPool,
+    /// Sends webhooks for all organizations and can do nothing else.
+    worker: PgPool,
+    /// Written down as the author of every change.
+    actor: Option<uuid::Uuid>,
 }
 
 impl Db {
@@ -86,13 +97,21 @@ impl Db {
             .await
             .map_err(|e| DbError::Sqlx(e.into()))?;
         owner.close().await?;
+        let worker = PgPoolOptions::new()
+            .max_connections(2)
+            .connect_lazy_with(options.clone().options([("role", "stowra_worker")]));
         let pool = PgPoolOptions::new()
             .connect_with(options.options([("role", "stowra_app")]))
             .await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            worker,
+            actor: None,
+        })
     }
 
     pub async fn close(&self) {
+        self.worker.close().await;
         self.pool.close().await;
     }
 
@@ -104,38 +123,26 @@ impl Db {
     /// A transaction that sees and writes only this organization's rows.
     pub async fn begin(&self, org: OrganizationId) -> Result<Transaction<'static, Postgres>> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("SELECT set_config('app.organization_id', $1, true)")
-            .bind(org.0.to_string())
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "SELECT set_config('app.organization_id', $1, true), set_config('app.actor', $2, true)",
+        )
+        .bind(org.0.to_string())
+        .bind(self.actor.map(|id| id.to_string()).unwrap_or_default())
+        .execute(&mut *tx)
+        .await?;
         Ok(tx)
     }
 
-    /// Only a hash of `api_key` is stored.
+    /// `api_key` gets all rights in the new organization.
     pub async fn create_organization(&self, org: &Organization, api_key: &str) -> Result<()> {
         let mut tx = self.begin(org.id).await?;
-        sqlx::query(
-            "INSERT INTO organization (organization_id, name, api_key_hash)
-             VALUES ($1, $2, sha256($3))",
-        )
-        .bind(org.id.0)
-        .bind(&org.name)
-        .bind(api_key.as_bytes())
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("INSERT INTO organization (organization_id, name) VALUES ($1, $2)")
+            .bind(org.id.0)
+            .bind(&org.name)
+            .execute(&mut *tx)
+            .await?;
+        access::insert_key(&mut tx, org.id, "first key", &Permission::ALL, api_key).await?;
         Ok(tx.commit().await?)
-    }
-
-    pub async fn api_key_is_valid(&self, org: OrganizationId, api_key: &str) -> Result<bool> {
-        let mut tx = self.begin(org).await?;
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM organization
-             WHERE organization_id = $1 AND api_key_hash = sha256($2))",
-        )
-        .bind(org.0)
-        .bind(api_key.as_bytes())
-        .fetch_one(&mut *tx)
-        .await?)
     }
 
     pub async fn create_warehouse(&self, warehouse: &Warehouse) -> Result<()> {

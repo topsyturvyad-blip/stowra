@@ -9,6 +9,8 @@ use stowra_domain::Error;
 
 pub enum ApiError {
     Unauthorized,
+    Forbidden,
+    Internal,
     BadJson(JsonRejection),
     Db(DbError),
 }
@@ -41,7 +43,17 @@ impl IntoResponse for ApiError {
             Self::Unauthorized => simple(
                 StatusCode::UNAUTHORIZED,
                 "unauthorized",
-                "missing or wrong bearer token".into(),
+                "missing or wrong token, login or password".into(),
+            ),
+            Self::Forbidden => simple(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "you have no right to do this".into(),
+            ),
+            Self::Internal => simple(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "internal error".into(),
             ),
             Self::BadJson(rejection) => {
                 simple(rejection.status(), "bad_request", rejection.body_text())

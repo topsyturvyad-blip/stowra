@@ -1,5 +1,6 @@
 //! REST API. Requests and answers are JSON.
 
+mod access;
 mod auth;
 mod counts;
 mod deliveries;
@@ -8,6 +9,7 @@ mod masters;
 mod orders;
 mod stock;
 mod waves;
+mod webhooks;
 
 use axum::{
     Router,
@@ -23,7 +25,11 @@ use error::ApiError;
 struct App {
     db: Db,
     admin_token: String,
+    /// Webhooks may go to addresses inside our network.
+    private_webhooks: bool,
 }
+
+pub use webhooks::{send_due, send_forever};
 
 /// `axum::Json`, with refusals in the same shape as all other errors.
 #[derive(FromRequest)]
@@ -39,9 +45,12 @@ fn created<T>(value: T) -> Created<T> {
     Ok((StatusCode::CREATED, axum::Json(value)))
 }
 
-pub fn router(db: Db, admin_token: &str) -> Router {
+/// `private_webhooks` lets webhooks go to private addresses and over plain
+/// http; for tests and local work only.
+pub fn router(db: Db, admin_token: &str, private_webhooks: bool) -> Router {
     Router::new()
         .route("/health", get(health))
+        .merge(access::routes())
         .merge(counts::routes())
         .merge(deliveries::routes())
         .merge(masters::routes())
@@ -51,6 +60,7 @@ pub fn router(db: Db, admin_token: &str) -> Router {
         .with_state(App {
             db,
             admin_token: admin_token.to_owned(),
+            private_webhooks,
         })
 }
 

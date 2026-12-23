@@ -1,5 +1,6 @@
 //! Pure types and rules of the warehouse. No database, no HTTP.
 
+mod access;
 mod delivery;
 mod entities;
 mod error;
@@ -15,6 +16,7 @@ mod text;
 mod units;
 mod warehouse_settings;
 
+pub use access::*;
 pub use delivery::*;
 pub use entities::*;
 pub use error::*;

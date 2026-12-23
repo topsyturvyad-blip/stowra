@@ -2,7 +2,7 @@
 
 use axum::{
     Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     http::StatusCode,
     routing::{delete, get, post},
 };
@@ -11,7 +11,10 @@ use serde::Deserialize;
 use stowra_db::*;
 use stowra_domain::*;
 
-use crate::{Answer, App, Created, Json, auth::Tenant};
+use crate::{
+    Answer, App, Created, Json,
+    auth::{Caller, Import, Read, Work},
+};
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
@@ -46,12 +49,11 @@ struct NewOrder {
 
 /// 201 for a new order, 200 with the existing one for a number seen before.
 async fn import_order(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Import { org, db }: Import,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<NewOrder>,
 ) -> Created<OrderView> {
-    let owner = app.db.stock_owner(org, body.stock_owner_id).await?;
+    let owner = db.stock_owner(org, body.stock_owner_id).await?;
     let order = Order::new(
         warehouse,
         &owner,
@@ -60,142 +62,142 @@ async fn import_order(
         body.planned_date,
         &body.lines,
     )?;
-    let (id, new) = app.db.import_order(org, &order).await?;
+    let (id, new) = db.import_order(org, &order).await?;
     let status = if new {
         StatusCode::CREATED
     } else {
         StatusCode::OK
     };
-    Ok((status, axum::Json(app.db.order(org, id).await?)))
+    Ok((status, axum::Json(db.order(org, id).await?)))
 }
 
 // Every step of an order answers with the order as it is now.
 
-async fn get_order(
-    Tenant(org): Tenant,
-    State(app): State<App>,
-    Path(order): Path<OrderId>,
-) -> Answer<OrderView> {
-    Ok(axum::Json(app.db.order(org, order).await?))
+async fn get_order(Read { org, db }: Read, Path(order): Path<OrderId>) -> Answer<OrderView> {
+    Ok(axum::Json(db.order(org, order).await?))
 }
 
 async fn do_step(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(order): Path<OrderId>,
     Json(body): Json<StepRequest>,
 ) -> Answer<OrderView> {
-    app.db.do_step(org, order, &body).await?;
-    Ok(axum::Json(app.db.order(org, order).await?))
+    db.do_step(org, order, &body).await?;
+    Ok(axum::Json(db.order(org, order).await?))
 }
 
 async fn undo_step(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path((order, step)): Path<(OrderId, Step)>,
 ) -> Answer<OrderView> {
-    app.db.undo_step(org, order, step).await?;
-    Ok(axum::Json(app.db.order(org, order).await?))
+    db.undo_step(org, order, step).await?;
+    Ok(axum::Json(db.order(org, order).await?))
 }
 
-async fn labels(
-    Tenant(org): Tenant,
-    State(app): State<App>,
-    Path(order): Path<OrderId>,
-) -> Answer<Vec<Label>> {
-    Ok(axum::Json(app.db.labels(org, order).await?))
+async fn labels(Read { org, db }: Read, Path(order): Path<OrderId>) -> Answer<Vec<Label>> {
+    Ok(axum::Json(db.labels(org, order).await?))
 }
 
-async fn delivery_note(
-    Tenant(org): Tenant,
-    State(app): State<App>,
-    Path(order): Path<OrderId>,
-) -> Answer<DeliveryNote> {
-    Ok(axum::Json(app.db.delivery_note(org, order).await?))
+async fn delivery_note(Read { org, db }: Read, Path(order): Path<OrderId>) -> Answer<DeliveryNote> {
+    Ok(axum::Json(db.delivery_note(org, order).await?))
 }
 
 async fn list_orders(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Read { org, db }: Read,
     Path(warehouse): Path<WarehouseId>,
     Query(filter): Query<OrderFilter>,
 ) -> Answer<Vec<OrderSummary>> {
-    Ok(axum::Json(app.db.orders(org, warehouse, &filter).await?))
+    Ok(axum::Json(db.orders(org, warehouse, &filter).await?))
 }
 
-async fn cancel_order(
-    Tenant(org): Tenant,
-    State(app): State<App>,
-    Path(order): Path<OrderId>,
-) -> Answer<OrderView> {
-    app.db.cancel_order(org, order).await?;
-    Ok(axum::Json(app.db.order(org, order).await?))
+async fn cancel_order(Import { org, db }: Import, Path(order): Path<OrderId>) -> Answer<OrderView> {
+    db.cancel_order(org, order).await?;
+    Ok(axum::Json(db.order(org, order).await?))
 }
 
 async fn release_order(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Import { org, db }: Import,
     Path(order): Path<OrderId>,
 ) -> Answer<OrderView> {
-    app.db.release_order(org, order).await?;
-    Ok(axum::Json(app.db.order(org, order).await?))
+    db.release_order(org, order).await?;
+    Ok(axum::Json(db.order(org, order).await?))
 }
 
 async fn pick(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(order): Path<OrderId>,
     Json(body): Json<PickRequest>,
 ) -> Answer<OrderView> {
-    app.db.pick(org, order, &body).await?;
-    Ok(axum::Json(app.db.order(org, order).await?))
+    db.pick(org, order, &body).await?;
+    Ok(axum::Json(db.order(org, order).await?))
 }
 
 async fn not_here(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(order): Path<OrderId>,
     Json(body): Json<NotHereRequest>,
 ) -> Answer<OrderView> {
-    app.db.not_here(org, order, &body).await?;
-    Ok(axum::Json(app.db.order(org, order).await?))
+    db.not_here(org, order, &body).await?;
+    Ok(axum::Json(db.order(org, order).await?))
 }
 
 async fn found(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(order): Path<OrderId>,
     Json(body): Json<FoundRequest>,
 ) -> Answer<OrderView> {
-    app.db.found(org, order, &body).await?;
-    Ok(axum::Json(app.db.order(org, order).await?))
+    db.found(org, order, &body).await?;
+    Ok(axum::Json(db.order(org, order).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scan {
+    order_line_id: OrderLineId,
+    /// Only for API keys; a user scans in their own role.
+    scanned_by: Option<Role>,
+    serials: Vec<String>,
 }
 
 async fn scan_serials(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    caller: Caller,
     Path(order): Path<OrderId>,
-    Json(body): Json<ScanRequest>,
+    Json(body): Json<Scan>,
 ) -> Answer<OrderView> {
-    app.db.scan_serials(org, order, &body).await?;
-    Ok(axum::Json(app.db.order(org, order).await?))
+    caller.check(Permission::Work)?;
+    let (org, db) = (caller.actor.organization_id, caller.db);
+    let scanned_by = match (caller.actor.role, body.scanned_by) {
+        (Some(role), _) => role.scans_as()?,
+        (None, Some(role)) => role,
+        (None, None) => {
+            return Err(Error::Required {
+                field: "scanned_by",
+            }
+            .into());
+        }
+    };
+    let request = ScanRequest {
+        order_line_id: body.order_line_id,
+        scanned_by,
+        serials: body.serials,
+    };
+    db.scan_serials(org, order, &request).await?;
+    Ok(axum::Json(db.order(org, order).await?))
 }
 
 async fn remove_serial(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path((order, serial)): Path<(OrderId, String)>,
 ) -> Answer<OrderView> {
-    app.db.remove_serial(org, order, &serial).await?;
-    Ok(axum::Json(app.db.order(org, order).await?))
+    db.remove_serial(org, order, &serial).await?;
+    Ok(axum::Json(db.order(org, order).await?))
 }
 
 async fn issue_order(
-    Tenant(org): Tenant,
-    State(app): State<App>,
+    Work { org, db }: Work,
     Path(order): Path<OrderId>,
     Json(body): Json<IssueRequest>,
 ) -> Answer<OrderView> {
-    app.db.issue_order(org, order, &body).await?;
-    Ok(axum::Json(app.db.order(org, order).await?))
+    db.issue_order(org, order, &body).await?;
+    Ok(axum::Json(db.order(org, order).await?))
 }
