@@ -5,7 +5,7 @@ use crate::{Error, NewDeliveryLine};
 
 /// How to read a delivery from a file or a paste: under which headings each
 /// thing may be found. `#2` means the second column whatever its heading.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct DeliveryColumns {
     /// Is the first row headings? Without them only `#` columns are found.

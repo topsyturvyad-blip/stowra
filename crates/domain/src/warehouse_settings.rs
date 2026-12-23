@@ -6,7 +6,7 @@ use crate::{Error, LocationKind, LocationTemplate, Norm};
 
 /// How one warehouse is laid out and works. Same defaults policy as
 /// [`crate::StockOwnerSettings`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WarehouseSettings {
     pub location_template: LocationTemplate,
@@ -20,6 +20,8 @@ pub struct WarehouseSettings {
     pub location_entry: LocationEntry,
     pub pallet_sizes: Vec<PalletSize>,
     pub shifts: Vec<Shift>,
+    /// An IANA name, e.g. `Europe/Sofia`.
+    #[schemars(with = "String")]
     pub time_zone: Tz,
     /// How long each kind of work should take. Work without a norm is shown,
     /// but not measured.
@@ -58,7 +60,7 @@ impl Default for WarehouseSettings {
 }
 
 /// How many positions a level has; the first matching exception wins.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlacesPerLevel {
     /// `None`: as many as the template can number.
@@ -66,7 +68,7 @@ pub struct PlacesPerLevel {
     pub exceptions: Vec<PlacesException>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlacesException {
     pub at: Cells,
@@ -74,7 +76,7 @@ pub struct PlacesException {
 }
 
 /// Selects a group of storage cells; an omitted field matches everything.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Cells {
     pub zone: Option<String>,
@@ -85,14 +87,16 @@ pub struct Cells {
 
 /// `code` is either one named location ("RECEIVING") or a zone of the
 /// template ("R", which covers R-01-00-1 and the rest).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Zone {
     pub code: String,
     pub kind: LocationKind,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LocationEntry {
     Barcode,
@@ -100,7 +104,7 @@ pub enum LocationEntry {
     Typing,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PalletSize {
     pub name: String,
@@ -108,7 +112,7 @@ pub struct PalletSize {
 }
 
 /// Local times; an end before the start means the shift crosses midnight.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Shift {
     pub name: String,
@@ -118,7 +122,7 @@ pub struct Shift {
     pub breaks: Vec<Break>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Break {
     pub start: NaiveTime,

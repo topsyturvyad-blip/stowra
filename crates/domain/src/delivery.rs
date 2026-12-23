@@ -35,7 +35,7 @@ pub struct DeliveryLine {
 }
 
 /// A delivery line as typed, pasted or sent by another system.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct NewDeliveryLine {
     pub material: String,

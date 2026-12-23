@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{Db, DbError, Result, work::Work};
 
 /// Goods an operator has in front of them.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReceiveRequest {
     /// Chosen by the client, so that a repeated request counts once.
@@ -25,7 +25,7 @@ pub struct ReceiveRequest {
 }
 
 /// Batch and expiry left out are taken from the announced line.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReceiveLine {
     /// Omitted for goods nobody announced; then `material` is needed.
@@ -39,7 +39,7 @@ pub struct ReceiveLine {
     pub serials: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct DeliveryView {
     pub id: DeliveryId,
     pub warehouse_id: WarehouseId,
@@ -52,7 +52,7 @@ pub struct DeliveryView {
     pub lines: Vec<DeliveryLineView>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct DeliveryLineView {
     pub id: Uuid,
     pub line: i32,
@@ -72,7 +72,7 @@ pub struct DeliveryLineView {
 
 /// Goods still standing in a receiving zone. A pallet is listed with all its
 /// lines, also those already put away, for as long as anything is left on it.
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct PutawayRow {
     pub location_id: Uuid,
     #[serde(skip)]

@@ -12,14 +12,14 @@ use uuid::Uuid;
 use crate::{Db, DbError, Result, load_warehouse};
 
 /// Local days of the warehouse, both included.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Days {
     pub from: NaiveDate,
     pub to: NaiveDate,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct PersonPerformance {
     pub user_id: Uuid,
     pub name: String,
@@ -31,7 +31,7 @@ pub struct PersonPerformance {
 }
 
 /// Work that leaves no other record, e.g. cleaning.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewWorkLog {
     /// Chosen by the client, so that a repeated request counts once.

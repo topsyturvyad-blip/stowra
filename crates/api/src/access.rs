@@ -1,11 +1,10 @@
 //! Logging in, users, API keys, webhooks, and who did what.
 
-use axum::{
-    Router,
-    extract::{FromRequestParts, Path, Query, State},
-    http::{StatusCode, request::Parts},
-    routing::{delete, get, post, put},
+use aide::axum::{
+    ApiRouter,
+    routing::{delete_with, get_with, post_with, put_with},
 };
+use axum::extract::{Path, Query, State};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use stowra_db::*;
@@ -14,46 +13,91 @@ use stowra_domain::*;
 use crate::{
     Answer, App, Created, Json,
     auth::{
-        Audit, Caller, Id, Manage, Read, hash_password, new_secret, new_token, password_is_right,
+        Audit, Caller, Id, Manage, Read, Users, hash_password, new_secret, new_token,
+        password_is_right,
     },
     created,
     error::ApiError,
+    openapi::{Done, about},
     webhooks::check_url,
 };
 
-pub(crate) fn routes() -> Router<App> {
-    Router::new()
-        .route("/v1/login", post(login))
-        .route("/v1/logout", post(logout))
-        .route("/v1/me", get(me))
-        .route("/v1/me/password", put(change_own_password))
-        .route("/v1/users", get(list_users).post(create_user))
-        .route("/v1/users/{id}", put(change_user))
-        .route("/v1/api-keys", get(list_api_keys).post(create_api_key))
-        .route("/v1/api-keys/{id}", delete(delete_api_key))
-        .route("/v1/audit", get(audit))
-        .route("/v1/warehouses/{id}/movements", get(movements))
-        .route("/v1/webhooks", get(list_webhooks).post(create_webhook))
-        .route("/v1/webhooks/{id}", delete(delete_webhook))
-        .route("/v1/webhooks/{id}/deliveries", get(webhook_deliveries))
-        .route("/v1/webhook-deliveries/{id}/retry", post(retry_delivery))
+pub(crate) fn routes() -> ApiRouter<App> {
+    ApiRouter::new()
+        .api_route(
+            "/v1/login",
+            post_with(login, about("Log in; the token is good for 24 hours")),
+        )
+        .api_route("/v1/logout", post_with(logout, about("End this session")))
+        .api_route("/v1/me", get_with(me, about("Who am I, and what may I do")))
+        .api_route(
+            "/v1/me/password",
+            put_with(
+                change_own_password,
+                about("Change one's own password; ends all one's sessions"),
+            ),
+        )
+        .api_route(
+            "/v1/users",
+            get_with(list_users, about("All users")).post_with(create_user, about("Add a user")),
+        )
+        .api_route(
+            "/v1/users/{id}",
+            put_with(
+                change_user,
+                about("Change a user's name, role or password, or switch the user off"),
+            ),
+        )
+        .api_route(
+            "/v1/api-keys",
+            get_with(list_api_keys, about("All API keys, without their tokens")).post_with(
+                create_api_key,
+                about("Make an API key; its token is shown only once"),
+            ),
+        )
+        .api_route(
+            "/v1/api-keys/{id}",
+            delete_with(delete_api_key, about("Take an API key back")),
+        )
+        .api_route(
+            "/v1/audit",
+            get_with(audit, about("Who changed what, the newest first")),
+        )
+        .api_route(
+            "/v1/warehouses/{id}/movements",
+            get_with(
+                movements,
+                about("The stock ledger of a warehouse, the newest first"),
+            ),
+        )
+        .api_route(
+            "/v1/webhooks",
+            get_with(list_webhooks, about("All webhooks")).post_with(
+                create_webhook,
+                about("Add a webhook; its secret is shown only once"),
+            ),
+        )
+        .api_route(
+            "/v1/webhooks/{id}",
+            delete_with(
+                delete_webhook,
+                about("Remove a webhook, with everything still to be sent to it"),
+            ),
+        )
+        .api_route(
+            "/v1/webhooks/{id}/deliveries",
+            get_with(
+                webhook_deliveries,
+                about("The last 100 events of a webhook and how sending them went"),
+            ),
+        )
+        .api_route(
+            "/v1/webhook-deliveries/{id}/retry",
+            post_with(retry_delivery, about("Send an event again")),
+        )
 }
 
-/// The caller has the permission `Users`; their own rights limit what they
-/// can give to others.
-struct Users(Caller);
-
-impl FromRequestParts<App> for Users {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, ApiError> {
-        let caller = Caller::from_request_parts(parts, app).await?;
-        caller.check(Permission::Users)?;
-        Ok(Self(caller))
-    }
-}
-
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Login {
     organization_id: OrganizationId,
@@ -61,7 +105,7 @@ struct Login {
     password: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 struct Session {
     token: String,
     expires_at: DateTime<Utc>,
@@ -84,17 +128,17 @@ async fn login(State(app): State<App>, Json(body): Json<Login>) -> Answer<Sessio
     Ok(axum::Json(Session { token, expires_at }))
 }
 
-async fn logout(caller: Caller) -> Result<StatusCode, ApiError> {
+async fn logout(caller: Caller) -> Result<Done, ApiError> {
     let org = caller.actor.organization_id;
     caller.db.close_session(org, &caller.token).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Done)
 }
 
-async fn me(caller: Caller) -> axum::Json<Actor> {
-    axum::Json(caller.actor)
+async fn me(caller: Caller) -> Answer<Actor> {
+    Ok(axum::Json(caller.actor))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct OwnPassword {
     old: String,
@@ -105,7 +149,7 @@ struct OwnPassword {
 async fn change_own_password(
     caller: Caller,
     Json(body): Json<OwnPassword>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Done, ApiError> {
     check_password(&body.new)?;
     let actor = &caller.actor;
     if actor.role.is_none() {
@@ -123,10 +167,10 @@ async fn change_own_password(
         ..Default::default()
     };
     caller.db.change_user(actor, actor.id, &change).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Done)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewUser {
     login: String,
@@ -151,7 +195,7 @@ async fn list_users(Users(caller): Users) -> Answer<Vec<UserView>> {
 }
 
 /// Fields left out stay as they are.
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ChangedUser {
     name: Option<String>,
@@ -183,14 +227,14 @@ async fn change_user(
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewApiKey {
     name: String,
     permissions: Vec<Permission>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 struct ApiKeyCreated {
     #[serde(flatten)]
     key: ApiKeyView,
@@ -216,10 +260,10 @@ async fn list_api_keys(Users(caller): Users) -> Answer<Vec<ApiKeyView>> {
     ))
 }
 
-async fn delete_api_key(Users(caller): Users, Path(id): Id) -> Result<StatusCode, ApiError> {
+async fn delete_api_key(Users(caller): Users, Path(id): Id) -> Result<Done, ApiError> {
     let org = caller.actor.organization_id;
     caller.db.delete_api_key(org, id).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Done)
 }
 
 async fn audit(
@@ -237,14 +281,14 @@ async fn movements(
     Ok(axum::Json(db.movements(org, warehouse, &filter).await?))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewWebhook {
     url: String,
     events: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 struct WebhookCreated {
     #[serde(flatten)]
     webhook: WebhookView,
@@ -270,9 +314,9 @@ async fn list_webhooks(Manage { org, db }: Manage) -> Answer<Vec<WebhookView>> {
     Ok(axum::Json(db.webhooks(org).await?))
 }
 
-async fn delete_webhook(Manage { org, db }: Manage, Path(id): Id) -> Result<StatusCode, ApiError> {
+async fn delete_webhook(Manage { org, db }: Manage, Path(id): Id) -> Result<Done, ApiError> {
     db.delete_webhook(org, id).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Done)
 }
 
 async fn webhook_deliveries(
@@ -282,7 +326,7 @@ async fn webhook_deliveries(
     Ok(axum::Json(db.webhook_deliveries(org, id).await?))
 }
 
-async fn retry_delivery(Manage { org, db }: Manage, Path(id): Id) -> Result<StatusCode, ApiError> {
+async fn retry_delivery(Manage { org, db }: Manage, Path(id): Id) -> Result<Done, ApiError> {
     db.retry_delivery(org, id).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Done)
 }

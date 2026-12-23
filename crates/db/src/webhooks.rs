@@ -21,7 +21,7 @@ pub const EVENTS: [&str; 9] = [
     "stock.moved",
 ];
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct WebhookView {
     pub id: Uuid,
     pub url: String,
@@ -29,7 +29,7 @@ pub struct WebhookView {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct WebhookDeliveryView {
     pub id: Uuid,
     pub event: String,

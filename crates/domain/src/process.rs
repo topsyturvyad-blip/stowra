@@ -4,7 +4,7 @@ use crate::{Error, StockOwnerSettings};
 
 /// Which steps this stock owner's goods go through. Labels and wrapping are
 /// switched by `labels` and `wrapping` of [`StockOwnerSettings`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProcessSteps {
     /// Deliveries are announced. Without it goods are only received directly.
@@ -38,7 +38,9 @@ impl Default for ProcessSteps {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PickingMode {
     /// Each order by itself.
@@ -50,7 +52,9 @@ pub enum PickingMode {
 }
 
 /// What happens to picked goods before they leave, in this order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
     Packing,

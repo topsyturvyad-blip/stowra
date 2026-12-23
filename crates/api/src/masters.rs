@@ -1,11 +1,10 @@
 //! Organizations, warehouses, locations, stock owners and materials.
 
-use axum::{
-    Router,
-    extract::{Path, Query, State},
-    http::StatusCode,
-    routing::{get, post, put},
+use aide::axum::{
+    ApiRouter,
+    routing::{get_with, post_with, put_with},
 };
+use axum::extract::{Path, Query, State};
 use serde::{Deserialize, Serialize};
 use stowra_db::*;
 use stowra_domain::*;
@@ -15,41 +14,76 @@ use crate::{
     auth::{self, Admin, Import, Manage, Read, Work},
     created,
     error::ApiError,
+    openapi::{Done, about},
 };
 
-pub(crate) fn routes() -> Router<App> {
-    Router::new()
-        .route("/v1/organizations", post(create_organization))
-        .route(
+pub(crate) fn routes() -> ApiRouter<App> {
+    ApiRouter::new()
+        .api_route(
+            "/v1/organizations",
+            post_with(
+                create_organization,
+                about("Add an organization; its first API key is shown only once"),
+            ),
+        )
+        .api_route(
             "/v1/warehouses",
-            get(list_warehouses).post(create_warehouse),
+            get_with(list_warehouses, about("All warehouses"))
+                .post_with(create_warehouse, about("Add a warehouse")),
         )
-        .route(
+        .api_route(
             "/v1/stock-owners",
-            get(list_stock_owners).post(create_stock_owner),
+            get_with(list_stock_owners, about("All stock owners"))
+                .post_with(create_stock_owner, about("Add a stock owner")),
         )
-        .route(
+        .api_route(
             "/v1/warehouses/{id}/locations",
-            get(list_locations).post(create_location),
+            get_with(list_locations, about("Locations of a warehouse, by code"))
+                .post_with(create_location, about("Add a location")),
         )
-        .route("/v1/warehouses/{id}/locations/find", post(find_location))
-        .route("/v1/warehouses/{id}/settings", put(change_warehouse))
-        .route("/v1/warehouses/{id}/pallet-sizes", put(set_pallet_size))
-        .route("/v1/stock-owners/{id}/settings", put(change_stock_owner))
-        .route("/v1/materials/{id}/units", put(change_units))
-        .route(
+        .api_route(
+            "/v1/warehouses/{id}/locations/find",
+            post_with(
+                find_location,
+                about("Find a location by its scanned or typed code"),
+            ),
+        )
+        .api_route(
+            "/v1/warehouses/{id}/settings",
+            put_with(
+                change_warehouse,
+                about("Replace the settings of a warehouse"),
+            ),
+        )
+        .api_route(
+            "/v1/warehouses/{id}/pallet-sizes",
+            put_with(set_pallet_size, about("Say what size a pallet is")),
+        )
+        .api_route(
+            "/v1/stock-owners/{id}/settings",
+            put_with(
+                change_stock_owner,
+                about("Replace the settings of a stock owner"),
+            ),
+        )
+        .api_route(
+            "/v1/materials/{id}/units",
+            put_with(change_units, about("Set the packs of a material")),
+        )
+        .api_route(
             "/v1/stock-owners/{id}/materials",
-            get(list_materials).post(create_material),
+            get_with(list_materials, about("Materials of a stock owner, by code"))
+                .post_with(create_material, about("Add a material")),
         )
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewOrganization {
     name: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 struct OrganizationCreated {
     #[serde(flatten)]
     organization: Organization,
@@ -71,7 +105,7 @@ async fn create_organization(
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewWarehouse {
     name: String,
@@ -88,7 +122,7 @@ async fn create_warehouse(
     created(warehouse)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewStockOwner {
     name: String,
@@ -105,13 +139,13 @@ async fn create_stock_owner(
     created(owner)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewLocation {
     code: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 struct PlaceView {
     id: LocationId,
     warehouse_id: WarehouseId,
@@ -134,7 +168,7 @@ async fn create_location(
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewMaterial {
     code: String,
@@ -208,12 +242,12 @@ async fn set_pallet_size(
     Work { org, db }: Work,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<PalletSizeRequest>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Done, ApiError> {
     db.set_pallet_size(org, warehouse, &body).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Done)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct EnteredLocation {
     code: String,

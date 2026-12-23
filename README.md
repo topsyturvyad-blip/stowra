@@ -6,7 +6,25 @@ A configurable, multi-tenant warehouse management system in Rust and PostgreSQL.
 - `crates/db`: PostgreSQL storage and migrations
 - `crates/api`: REST API
 
-## Run
+## Try it
+
+With Docker, and any secret of at least 16 characters:
+
+```bash
+export STOWRA_ADMIN_TOKEN="$(openssl rand -hex 16)"
+```
+
+```bash
+docker compose up --build --detach
+```
+
+Add two invented companies, a logistics company with pallets and serial numbers and an online shop without pallets. It prints how to log in to them:
+
+```bash
+docker compose exec api demo
+```
+
+## Run without Docker
 
 Needs Rust and PostgreSQL 15 or newer. Create the local database user once:
 
@@ -20,6 +38,12 @@ Start the API on `127.0.0.1:8080`; it creates its tables itself:
 cargo run -p stowra-api
 ```
 
+Add the demo companies to it:
+
+```bash
+cargo run -p stowra-api --bin demo
+```
+
 Run the tests; each database test gets its own temporary database:
 
 ```bash
@@ -31,35 +55,36 @@ cargo test
 | `DATABASE_URL` | PostgreSQL connection |
 | `STOWRA_ADMIN_TOKEN` | token that may create organizations, at least 16 characters |
 | `STOWRA_LISTEN` | listen address, default `127.0.0.1:8080` |
+| `STOWRA_PRIVATE_WEBHOOKS` | `1` lets webhooks go to private addresses; never on a live server |
 
 `.cargo/config.toml` sets the first two for local development only.
 
 ## API
 
-Send `Authorization: Bearer <token>`: the admin token to create an organization, and the `api_key` from that answer for everything else.
+Send `Authorization: Bearer <token>`: the admin token to create an organization; for everything else the `api_key` from that answer, or the token of a user who logged in.
 
-| Request | Body |
+`GET /openapi.json` describes every request, made from the code itself. Open it in any OpenAPI viewer. In short:
+
+| Part | Paths |
 |---|---|
-| `GET /health` | |
-| `POST /v1/organizations` | `name` |
-| `POST /v1/warehouses` | `name`, `settings`? |
-| `POST /v1/stock-owners` | `name`, `settings`? |
-| `POST /v1/warehouses/{id}/locations` | `code` |
-| `POST /v1/stock-owners/{id}/materials` | `code`, `name` |
-| `POST /v1/warehouses/{id}/receipts` | `stock_owner_id`, `material_id`, `to_location_id`, `quantity`, `hu`?, `batch`?, `expiry`?, `id`? |
-| `POST /v1/warehouses/{id}/moves` | the same plus `from_location_id`, `to_hu`? |
-| `POST /v1/warehouses/{id}/pallet-moves` | `stock_owner_id`, `hu`, `to_location_id`, `id`? |
-| `POST /v1/warehouses/{id}/corrections` | `stock_owner_id`, `material_id`, `location_id`, `change` (+/-), `reason`, `hu`?, `batch`?, `expiry`?, `id`? |
-| `POST /v1/warehouses/{id}/orders` | `stock_owner_id`, `number`, `recipient`, `planned_date`, `lines`: [`material` (code), `quantity`, `batch`?] |
-| `GET /v1/orders/{id}` | |
-| `POST /v1/orders/{id}/release` | |
-| `POST /v1/orders/{id}/picks` | `reservation_id`, `quantity`, `to_location_id`, `to_hu`?, `from`? {`location_id`, `hu`?, `batch`?, `expiry`?}, `id`? |
-| `POST /v1/orders/{id}/not-here` | `reservation_id`, `id`? |
-| `POST /v1/orders/{id}/serials` | `order_line_id`, `scanned_by` (`operator` or `admin`), `serials` |
-| `DELETE /v1/orders/{id}/serials/{serial}` | |
-| `POST /v1/orders/{id}/issue` | `{}` for everything picked, or `lines`: [`order_line_id`, `quantity`]; `id`? |
-| `GET /v1/locations/{id}/stock` | |
-| `GET /v1/materials/{id}/stock` | |
+| Logging in, users, API keys | `/v1/login`, `/v1/me`, `/v1/users`, `/v1/api-keys` |
+| Warehouses, places, stock owners, materials | `/v1/warehouses`, `/v1/stock-owners`, `/v1/materials` |
+| Stock | `/v1/warehouses/{id}/receipts`, `moves`, `pallet-moves`, `corrections`, `movements`; `/v1/locations/{id}/stock` |
+| Receiving | `/v1/warehouses/{id}/deliveries`, `/v1/deliveries/{id}`, `/v1/warehouses/{id}/putaway` |
+| Orders | `/v1/warehouses/{id}/orders`, `/v1/orders/{id}` with `picks`, `not-here`, `serials`, `steps`, `labels`, `delivery-note`, `issue` |
+| Waves | `/v1/warehouses/{id}/waves`, `/v1/waves/{id}` |
+| Stock counts | `/v1/warehouses/{id}/counts`, `/v1/counts/{id}` |
+| Measuring work | `/v1/warehouses/{id}/performance`, `work-log` |
+| Audit log, webhooks | `/v1/audit`, `/v1/webhooks` |
+
+| Role | Permissions |
+|---|---|
+| owner | all: `read`, `work`, `import`, `manage`, `audit`, `users` |
+| admin | all but `users` |
+| operator | `read`, `work` |
+| auditor | `read`, `audit` |
+
+An API key has the permissions it was given.
 
 Send your own UUID as `id` where there is one, and it is safe to repeat the request after a lost connection.
 Errors look like `{"code": "insufficient_stock", "message": "...", "requested": 11, "available": 10}`.

@@ -4,7 +4,7 @@ use crate::{Error, Role, text};
 
 /// What a user or an API key may do. Each stands alone: `manage` does not
 /// include `work`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Permission {
     /// Look at everything.
@@ -21,7 +21,7 @@ pub enum Permission {
     Users,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UserRole {
     /// Of the account.

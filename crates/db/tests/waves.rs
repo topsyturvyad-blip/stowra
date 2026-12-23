@@ -139,6 +139,30 @@ async fn a_whole_pallet_for_many_orders_stays_whole(_: PgPoolOptions, options: P
     let request = collect(&demo, demo.b, "HU-2", 9);
     db.collect(demo.org, id, &request).await.unwrap();
     assert_eq!(hus(id).await, same("P1"));
+
+    // Or split in two goes where it lies, without touching the stock.
+    let part = db.wave(demo.org, id).await.unwrap().to_distribute.remove(0);
+    let in_place = |reservation_id, quantity| DistributeRequest {
+        id: None,
+        reservation_id: ReservationId(reservation_id),
+        quantity,
+        to_location_id: LocationId(part.location_id),
+        to_hu: None,
+    };
+    let too_many = in_place(part.reservation_id, part.quantity + 1);
+    not_possible(db.distribute(demo.org, id, &too_many).await);
+    let some = in_place(part.reservation_id, 2);
+    db.distribute(demo.org, id, &some).await.unwrap();
+    assert_eq!(hus(id).await, same("P1"));
+    let rest = db.wave(demo.org, id).await.unwrap().to_distribute;
+    for part in rest {
+        let rest = in_place(part.reservation_id, part.quantity);
+        db.distribute(demo.org, id, &rest).await.unwrap();
+    }
+    db.close_wave(demo.org, id).await.unwrap();
+    let all = IssueRequest::default();
+    db.issue_order(demo.org, first.id, &all).await.unwrap();
+    assert_eq!(demo.reload(&first).await.lines[0].issued, 5);
     demo.assert_stock_agrees_with_ledger().await;
     db.close().await;
 }

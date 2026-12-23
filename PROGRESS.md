@@ -87,3 +87,11 @@ Settings per warehouse: `norms` (seconds per task and per piece for each kind of
 - Work without a norm is shown, but not measured. Corrections and moves to or from the lost stock location are no work.
 - Only `manage` sees these numbers. Tell the staff that work is measured; in the EU that is an obligation of the employer.
 - Work before step 7 has no author, so it is not measured.
+
+## Step 9: readiness
+
+- `GET /openapi.json` is made from the handlers themselves, so it cannot fall behind. Tests check that it is complete, and ask every request in it for a token and for its permission; requests added later are covered by themselves.
+- Demo companies (`demo` binary): "Demo Logistics" with two stock owners (pallets with serial numbers; food with batches and expiry), and "Demo Sock Shop" without pallets, picking in waves. They are made only through the public API. Passwords are random for every seeding, because the repository is public.
+- The demo found a fault in step 4: collected goods could not be split by order on the place where they lie, unless they went onto another pallet. A shop without pallets could not finish a wave. Fixed, with a test. Splitting in place leaves no movement, so it is not in the measured work.
+- `docker-compose.yml` is for trying out on one computer, not for live use.
+- CI in GitHub Actions: formatting, clippy and all tests with PostgreSQL 16.

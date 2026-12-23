@@ -13,11 +13,13 @@ stowra-db = { path = "crates/db" }
 axum = { version = "0.8", features = ["macros"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 chrono-tz = { version = "0.10", features = ["serde"] }
+aide = { version = "0.15", features = ["macros", "axum", "axum-json", "axum-query"] }
 argon2 = { version = "0.5", features = ["std"] }
 csv = "1"
 hmac = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 sha2 = "0.10"
+schemars = { version = "0.9", features = ["chrono04", "uuid1"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "macros", "migrate", "uuid", "chrono", "json"] }

@@ -15,7 +15,7 @@ const SESSION: TimeDelta = TimeDelta::hours(24);
 const FAILED_LOGINS: i32 = 10;
 
 /// The user or API key behind a request.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Actor {
     pub organization_id: OrganizationId,
     /// Of the user, or of the API key.
@@ -26,7 +26,7 @@ pub struct Actor {
     pub permissions: Vec<Permission>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct UserView {
     pub id: Uuid,
     pub login: String,
@@ -44,7 +44,7 @@ pub struct UserChange {
     pub password_hash: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct ApiKeyView {
     pub id: Uuid,
     pub name: String,
@@ -59,7 +59,7 @@ pub struct LoginCheck {
 }
 
 /// The newest first.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct HistoryFilter {
     /// User or API key.
@@ -72,7 +72,7 @@ pub struct HistoryFilter {
     pub limit: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct AuditRow {
     pub seq: i64,
     pub at: DateTime<Utc>,
@@ -85,7 +85,7 @@ pub struct AuditRow {
     pub changes: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct MovementRow {
     pub seq: i64,
     pub id: Uuid,

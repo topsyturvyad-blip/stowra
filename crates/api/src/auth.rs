@@ -47,6 +47,27 @@ macro_rules! permissions {
 }
 permissions!(Read, Work, Import, Manage, Audit);
 
+/// The caller may work, and it matters who it is.
+pub struct Worker(pub Caller);
+/// The caller has the permission `Users`; their own rights limit what they
+/// can give to others.
+pub struct Users(pub Caller);
+
+macro_rules! callers {
+    ($($name:ident: $permission:ident),+) => {$(
+        impl FromRequestParts<App> for $name {
+            type Rejection = ApiError;
+
+            async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, ApiError> {
+                let caller = Caller::from_request_parts(parts, app).await?;
+                caller.check(Permission::$permission)?;
+                Ok(Self(caller))
+            }
+        }
+    )+};
+}
+callers!(Worker: Work, Users: Users);
+
 impl Caller {
     pub fn check(&self, permission: Permission) -> Result<(), ApiError> {
         if self.actor.permissions.contains(&permission) {

@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// An operator confirms taking goods for a reservation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PickRequest {
     /// Chosen by the client, so that a repeated request counts once.
@@ -32,7 +32,7 @@ pub struct PickRequest {
     pub from: Option<PickFrom>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PickFrom {
     pub location_id: LocationId,
@@ -42,7 +42,7 @@ pub struct PickFrom {
 }
 
 /// "Not here": the reserved goods are not where they should be.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NotHereRequest {
     pub id: Option<Uuid>,
@@ -50,7 +50,7 @@ pub struct NotHereRequest {
 }
 
 /// Lost goods turned up: some are picked now, some stay where they were found.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FoundRequest {
     pub id: Option<Uuid>,
@@ -66,7 +66,7 @@ pub struct FoundRequest {
 }
 
 /// Scanning the same serial again for the same line changes nothing.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScanRequest {
     pub order_line_id: OrderLineId,
@@ -74,7 +74,7 @@ pub struct ScanRequest {
     pub serials: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct IssueRequest {
     pub id: Option<Uuid>,
@@ -82,7 +82,7 @@ pub struct IssueRequest {
     pub lines: Option<Vec<IssueLine>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IssueLine {
     pub order_line_id: OrderLineId,
@@ -90,7 +90,7 @@ pub struct IssueLine {
 }
 
 /// An order with its progress.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct OrderView {
     pub id: OrderId,
     pub warehouse_id: WarehouseId,
@@ -108,7 +108,7 @@ pub struct OrderView {
     pub reservations: Vec<ReservationView>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct LineView {
     pub id: Uuid,
     pub line: i32,
@@ -120,7 +120,7 @@ pub struct LineView {
     pub serials: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct ReservationView {
     pub id: Uuid,
     pub order_line_id: Uuid,
@@ -139,7 +139,7 @@ pub struct ReservationView {
     units: Vec<Unit>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct StepView {
     pub step: String,
     pub note: Option<String>,
@@ -147,7 +147,7 @@ pub struct StepView {
 }
 
 /// A step between picking and issue is done.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StepRequest {
     pub step: Step,
@@ -155,7 +155,7 @@ pub struct StepRequest {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct OrderFilter {
     /// `new`, `reserved`, `issued` or `cancelled`.
@@ -167,7 +167,7 @@ pub struct OrderFilter {
     pub limit: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct OrderSummary {
     pub id: Uuid,
     pub stock_owner_id: Uuid,

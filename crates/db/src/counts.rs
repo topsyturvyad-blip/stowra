@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{Db, DbError, Result, work::Work};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewCount {
     /// Chosen by the client, so that a repeated request counts once. It
@@ -23,7 +23,7 @@ pub struct NewCount {
 }
 
 /// Everything found on one location. Sending it again replaces the first count.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CountedPlace {
     pub location_id: LocationId,
@@ -31,7 +31,7 @@ pub struct CountedPlace {
     pub lines: Vec<CountedLine>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CountedLine {
     /// Material code as typed.
@@ -44,7 +44,7 @@ pub struct CountedLine {
     pub serials: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct CountView {
     pub id: CountId,
     pub warehouse_id: WarehouseId,
@@ -56,14 +56,14 @@ pub struct CountView {
     pub lines: Vec<CountLineView>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct CountPlaceView {
     pub location_id: Uuid,
     pub location_code: String,
     pub counted: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct CountLineView {
     pub location_id: Uuid,
     pub location_code: String,

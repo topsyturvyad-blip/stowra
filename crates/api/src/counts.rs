@@ -1,12 +1,10 @@
 //! Stock counts.
 
-use axum::{
-    Router,
-    extract::Path,
-    http::header,
-    response::{IntoResponse, Response},
-    routing::{get, post},
+use aide::axum::{
+    ApiRouter,
+    routing::{get_with, post_with},
 };
+use axum::extract::Path;
 use stowra_db::*;
 use stowra_domain::*;
 
@@ -15,15 +13,34 @@ use crate::{
     auth::{Manage, Read, Work},
     created,
     error::ApiError,
+    openapi::{Csv, about},
 };
 
-pub(crate) fn routes() -> Router<App> {
-    Router::new()
-        .route("/v1/warehouses/{id}/counts", post(open_count))
-        .route("/v1/counts/{id}", get(get_count))
-        .route("/v1/counts/{id}/places", post(count_place))
-        .route("/v1/counts/{id}/close", post(close_count))
-        .route("/v1/counts/{id}/differences.csv", get(differences))
+pub(crate) fn routes() -> ApiRouter<App> {
+    ApiRouter::new()
+        .api_route(
+            "/v1/warehouses/{id}/counts",
+            post_with(open_count, about("Start a stock count")),
+        )
+        .api_route(
+            "/v1/counts/{id}",
+            get_with(get_count, about("A stock count")),
+        )
+        .api_route(
+            "/v1/counts/{id}/places",
+            post_with(count_place, about("Say what is really at a place")),
+        )
+        .api_route(
+            "/v1/counts/{id}/close",
+            post_with(
+                close_count,
+                about("Close a stock count; the stock becomes what was counted"),
+            ),
+        )
+        .api_route(
+            "/v1/counts/{id}/differences.csv",
+            get_with(differences, about("What was counted differently, as CSV")),
+        )
 }
 
 async fn open_count(
@@ -54,23 +71,13 @@ async fn close_count(Manage { org, db }: Manage, Path(count): Path<CountId>) -> 
 }
 
 /// The lines that are not right, as a file for a spreadsheet.
-async fn differences(
-    Read { org, db }: Read,
-    Path(count): Path<CountId>,
-) -> Result<Response, ApiError> {
+async fn differences(Read { org, db }: Read, Path(count): Path<CountId>) -> Result<Csv, ApiError> {
     let count = db.count(org, count).await?;
     let csv = differences_csv(&count.lines);
-    let headers = [
-        (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
-        (
-            header::CONTENT_DISPOSITION,
-            format!(
-                "attachment; filename=\"count-{}-differences.csv\"",
-                count.number
-            ),
-        ),
-    ];
-    Ok((headers, csv).into_response())
+    Ok(Csv {
+        name: format!("count-{}-differences.csv", count.number),
+        text: csv,
+    })
 }
 
 fn differences_csv(lines: &[CountLineView]) -> String {

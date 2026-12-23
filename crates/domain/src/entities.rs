@@ -10,7 +10,7 @@ pub fn clean_name(name: &str) -> Result<String, Error> {
 }
 
 /// The tenant. Everything else belongs to exactly one organization.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Organization {
     pub id: OrganizationId,
     pub name: String,
@@ -25,7 +25,7 @@ impl Organization {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Warehouse {
     pub id: WarehouseId,
     pub organization_id: OrganizationId,
@@ -51,7 +51,7 @@ impl Warehouse {
 
 /// A place in a warehouse. Its kind and parts follow from the code and the
 /// warehouse settings, see [`WarehouseSettings::resolve`].
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Location {
     pub id: LocationId,
     pub organization_id: OrganizationId,
@@ -72,7 +72,7 @@ impl Location {
 
 /// Whose goods they are: a 3PL client, or the shop itself. Belongs to the
 /// organization, so one owner can keep stock in several of its warehouses.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct StockOwner {
     pub id: StockOwnerId,
     pub organization_id: OrganizationId,
@@ -96,7 +96,7 @@ impl StockOwner {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Material {
     pub id: MaterialId,
     pub organization_id: OrganizationId,

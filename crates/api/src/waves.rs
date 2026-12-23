@@ -1,10 +1,10 @@
 //! Waves: several orders collected together, then split again.
 
-use axum::{
-    Router,
-    extract::Path,
-    routing::{get, post},
+use aide::axum::{
+    ApiRouter,
+    routing::{get_with, post_with},
 };
+use axum::extract::Path;
 use stowra_db::*;
 use stowra_domain::*;
 
@@ -12,15 +12,28 @@ use crate::{
     Answer, App, Created, Json,
     auth::{Read, Work},
     created,
+    openapi::about,
 };
 
-pub(crate) fn routes() -> Router<App> {
-    Router::new()
-        .route("/v1/warehouses/{id}/waves", post(create_wave))
-        .route("/v1/waves/{id}", get(get_wave))
-        .route("/v1/waves/{id}/collect", post(collect))
-        .route("/v1/waves/{id}/distribute", post(distribute))
-        .route("/v1/waves/{id}/close", post(close_wave))
+pub(crate) fn routes() -> ApiRouter<App> {
+    ApiRouter::new()
+        .api_route(
+            "/v1/warehouses/{id}/waves",
+            post_with(create_wave, about("Put orders together in a wave")),
+        )
+        .api_route("/v1/waves/{id}", get_with(get_wave, about("A wave")))
+        .api_route(
+            "/v1/waves/{id}/collect",
+            post_with(collect, about("Collect goods for a wave")),
+        )
+        .api_route(
+            "/v1/waves/{id}/distribute",
+            post_with(distribute, about("Distribute collected goods to an order")),
+        )
+        .api_route(
+            "/v1/waves/{id}/close",
+            post_with(close_wave, about("Close a wave")),
+        )
 }
 
 async fn create_wave(

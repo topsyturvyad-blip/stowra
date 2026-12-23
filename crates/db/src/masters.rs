@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::{Db, DbError, Result, load_stock_owner, load_warehouse, work::Work};
 
 /// A page of a long list, sorted by code.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Page {
     /// The last code of the previous page.
@@ -20,13 +20,13 @@ pub struct Page {
     pub limit: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct LocationRow {
     pub id: Uuid,
     pub code: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct MaterialRow {
     pub id: Uuid,
     pub code: String,
@@ -36,7 +36,7 @@ pub struct MaterialRow {
 }
 
 /// The size of a pallet, one of the warehouse's `pallet_sizes`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PalletSizeRequest {
     pub stock_owner_id: StockOwnerId,

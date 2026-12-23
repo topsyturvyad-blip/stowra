@@ -4,7 +4,7 @@ use crate::Step;
 
 /// A broken business rule. Serializes to a stable `code` plus details, so that
 /// clients can show the message in their own language.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error, schemars::JsonSchema)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum Error {
     #[error("{field} is required")]
@@ -73,7 +73,7 @@ pub enum Error {
 }
 
 /// An order line the warehouse cannot serve.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Shortage {
     pub line: i32,
     pub material: String,

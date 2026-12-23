@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::{Db, DbError, OrderView, Result, load_stock_owner, load_warehouse, orders::NOT_PICKED};
 
 /// Package `package` of `packages`: a pallet, or everything loose together.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct Label {
     pub order_number: String,
     pub stock_owner: String,
@@ -22,7 +22,7 @@ pub struct Label {
     pub goods: Vec<Goods>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct Goods {
     #[serde(skip)]
     order_line_id: Uuid,
@@ -34,7 +34,7 @@ pub struct Goods {
     pub quantity: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct DeliveryNote {
     pub order_number: String,
     pub warehouse: String,
@@ -47,7 +47,7 @@ pub struct DeliveryNote {
     pub lines: Vec<NoteLine>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct NoteLine {
     pub line: i32,
     pub material_code: String,

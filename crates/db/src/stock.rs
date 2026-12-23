@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::{Db, DbError, Result, work::Work};
 
 /// Request to move a whole pallet.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PalletMove {
     /// Chosen by the client, so that a repeated request counts once.
@@ -27,7 +27,7 @@ pub enum StockFilter {
 }
 
 /// One line of current stock, as shown to people.
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct StockRow {
     pub warehouse_id: Uuid,
     pub location_id: Uuid,

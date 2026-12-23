@@ -7,7 +7,7 @@ use crate::{
 
 /// What is standing on a location. Two pieces are the same stock only when all
 /// of this is equal.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, schemars::JsonSchema)]
 pub struct Item {
     pub stock_owner_id: StockOwnerId,
     pub material_id: MaterialId,
@@ -37,7 +37,7 @@ impl Item {
 }
 
 /// Pieces, always positive; the action says in which direction they go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct Quantity(i64);
 
@@ -56,7 +56,7 @@ impl Quantity {
 }
 
 /// One line of the append-only ledger.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Movement {
     pub item: Item,
     pub quantity: Quantity,
@@ -68,7 +68,7 @@ pub struct Movement {
     pub delivery_line_id: Option<DeliveryLineId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Receipt {

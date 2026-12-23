@@ -7,10 +7,13 @@ use stowra_domain::{
 };
 use uuid::Uuid;
 
-use crate::{Db, DbError, Result, work::Work};
+use crate::{
+    Db, DbError, Result,
+    work::{Becomes, Work},
+};
 
 /// Orders of one stock owner to be collected in one go.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewWave {
     /// Chosen by the client, so that a repeated request counts once. It
@@ -21,7 +24,7 @@ pub struct NewWave {
 }
 
 /// Goods taken from one place for all orders of the wave together.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CollectRequest {
     pub id: Option<Uuid>,
@@ -36,7 +39,7 @@ pub struct CollectRequest {
 }
 
 /// Collected goods put with the rest of their order.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DistributeRequest {
     pub id: Option<Uuid>,
@@ -46,7 +49,7 @@ pub struct DistributeRequest {
     pub to_hu: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct WaveView {
     pub id: WaveId,
     pub warehouse_id: WarehouseId,
@@ -61,7 +64,7 @@ pub struct WaveView {
     pub to_distribute: Vec<ToDistribute>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct WaveOrder {
     pub id: Uuid,
     pub number: String,
@@ -69,7 +72,7 @@ pub struct WaveOrder {
     pub status: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct CollectLine {
     pub location_id: Uuid,
     pub location_code: String,
@@ -81,7 +84,7 @@ pub struct CollectLine {
     pub quantity: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
 pub struct ToDistribute {
     pub reservation_id: Uuid,
     pub order_id: Uuid,
@@ -247,12 +250,36 @@ impl Db {
             batch: part.batch,
             expiry: part.expiry,
         };
+        let quantity = Quantity::new(request.quantity)?;
+        let stays = part.location_id == request.to_location_id.0
+            && (request.to_hu.is_none() || request.to_hu == item.hu);
+        if stays {
+            // Split where the goods lie, e.g. into baskets on the packing table:
+            // the stock does not change, only whose it is.
+            if quantity.get() > part.quantity {
+                return Err(DbError::Rule(Error::NotPossible {
+                    problem: "that is more than was collected for this order",
+                }));
+            }
+            let stock = sqlx::query_scalar("SELECT stock_id FROM reservation WHERE id = $1")
+                .bind(part.reservation_id)
+                .fetch_one(&mut *work.tx)
+                .await?;
+            work.carry(
+                request.reservation_id,
+                quantity.get(),
+                Some(stock),
+                Becomes::Distributed,
+            )
+            .await?;
+            return work.commit().await;
+        }
         let action = Action::Distribute {
             from: LocationId(part.location_id),
             to: request.to_location_id,
             reservation: request.reservation_id,
         };
-        let movement = Movement::new(item, Quantity::new(request.quantity)?, action)?
+        let movement = Movement::new(item, quantity, action)?
             .onto(request.to_hu.as_deref().unwrap_or_default())?;
         work.apply(MovementId::new(), &movement).await?;
         work.commit().await

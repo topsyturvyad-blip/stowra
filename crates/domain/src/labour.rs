@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::{Error, WarehouseSettings};
 
 /// Work that leaves records behind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkKind {
     Receipt,
@@ -25,7 +27,7 @@ pub enum WorkKind {
 
 /// How long work should take. One task is one confirmed action, however many
 /// pieces and stock lines it has.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Norm {
     pub work: WorkKind,
@@ -51,7 +53,7 @@ pub struct WorkingTime {
     pub spans: Vec<Span>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Performance {
     /// What the work done should take by the norms.
     pub normed_seconds: i64,
@@ -68,7 +70,7 @@ pub struct Performance {
     pub work: Vec<WorkDone>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct WorkDone {
     pub work: WorkKind,
     pub tasks: i64,

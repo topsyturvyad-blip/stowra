@@ -1,32 +1,54 @@
 //! Announced deliveries, receiving and putaway.
 
-use axum::{
-    Router,
-    extract::Path,
-    http::StatusCode,
-    routing::{get, post},
+use aide::axum::{
+    ApiRouter,
+    routing::{get_with, post_with},
 };
+use axum::extract::Path;
 use chrono::NaiveDate;
 use serde::Deserialize;
 use stowra_db::*;
 use stowra_domain::*;
 
 use crate::{
-    Answer, App, Created, Json,
+    Answer, App, Json,
     auth::{Import, Read, Work},
+    error::ApiError,
+    openapi::{Saved, about},
 };
 
-pub(crate) fn routes() -> Router<App> {
-    Router::new()
-        .route("/v1/warehouses/{id}/deliveries", post(import_delivery))
-        .route("/v1/warehouses/{id}/putaway", get(putaway))
-        .route("/v1/stock-owners/{id}/delivery-preview", post(preview))
-        .route("/v1/deliveries/{id}", get(get_delivery))
-        .route("/v1/deliveries/{id}/receive", post(receive))
-        .route("/v1/deliveries/{id}/close", post(close_delivery))
+pub(crate) fn routes() -> ApiRouter<App> {
+    ApiRouter::new()
+        .api_route(
+            "/v1/warehouses/{id}/deliveries",
+            post_with(
+                import_delivery,
+                about("Announce a delivery, from a file, pasted text or line by line"),
+            ),
+        )
+        .api_route(
+            "/v1/warehouses/{id}/putaway",
+            get_with(putaway, about("Where to put received goods")),
+        )
+        .api_route(
+            "/v1/stock-owners/{id}/delivery-preview",
+            post_with(preview, about("Read a delivery file without saving it")),
+        )
+        .api_route(
+            "/v1/deliveries/{id}",
+            get_with(get_delivery, about("A delivery")),
+        )
+        .api_route(
+            "/v1/deliveries/{id}/receive",
+            post_with(receive, about("Receive goods of a delivery")),
+        )
+        .api_route(
+            "/v1/deliveries/{id}/close",
+            post_with(close_delivery, about("Close a delivery")),
+        )
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewDelivery {
     stock_owner_id: StockOwnerId,
@@ -48,7 +70,7 @@ async fn import_delivery(
     Import { org, db }: Import,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<NewDelivery>,
-) -> Created<DeliveryView> {
+) -> Result<Saved<DeliveryView>, ApiError> {
     let owner = db.stock_owner(org, body.stock_owner_id).await?;
     let mut lines = body.lines;
     if let Some(table) = &body.table {
@@ -65,15 +87,11 @@ async fn import_delivery(
         &lines,
     )?;
     let (id, new) = db.import_delivery(org, &delivery).await?;
-    let status = if new {
-        StatusCode::CREATED
-    } else {
-        StatusCode::OK
-    };
-    Ok((status, axum::Json(db.delivery(org, id).await?)))
+    let value = db.delivery(org, id).await?;
+    Ok(Saved { new, value })
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Preview {
     table: String,

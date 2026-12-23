@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Error, Quantity, StockOwnerSettings, Units, text};
 
 /// A way a material is packed, e.g. a box of 12. Stock is always in pieces.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Unit {
     pub code: String,
@@ -11,7 +11,7 @@ pub struct Unit {
 }
 
 /// So many of one unit; `unit` is empty for single pieces.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Packs {
     pub count: i64,
     pub unit: Option<String>,

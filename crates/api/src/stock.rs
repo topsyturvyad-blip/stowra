@@ -1,11 +1,10 @@
 //! Receipts, moves, corrections and current stock.
 
-use axum::{
-    Router,
-    extract::Path,
-    http::StatusCode,
-    routing::{get, post},
+use aide::axum::{
+    ApiRouter,
+    routing::{get_with, post_with},
 };
+use axum::extract::Path;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use stowra_db::*;
@@ -16,19 +15,41 @@ use crate::{
     auth::{Manage, Read, Work},
     created,
     error::ApiError,
+    openapi::{Done, about},
 };
 
-pub(crate) fn routes() -> Router<App> {
-    Router::new()
-        .route("/v1/warehouses/{id}/receipts", post(post_receipt))
-        .route("/v1/warehouses/{id}/moves", post(post_move))
-        .route("/v1/warehouses/{id}/pallet-moves", post(move_pallet))
-        .route("/v1/warehouses/{id}/corrections", post(post_correction))
-        .route("/v1/locations/{id}/stock", get(stock_by_location))
-        .route("/v1/materials/{id}/stock", get(stock_by_material))
+pub(crate) fn routes() -> ApiRouter<App> {
+    ApiRouter::new()
+        .api_route(
+            "/v1/warehouses/{id}/receipts",
+            post_with(post_receipt, about("Receive goods without a delivery")),
+        )
+        .api_route(
+            "/v1/warehouses/{id}/moves",
+            post_with(
+                post_move,
+                about("Move goods; their reservations go with them"),
+            ),
+        )
+        .api_route(
+            "/v1/warehouses/{id}/pallet-moves",
+            post_with(move_pallet, about("Move a whole pallet")),
+        )
+        .api_route(
+            "/v1/warehouses/{id}/corrections",
+            post_with(post_correction, about("Correct the stock, with a reason")),
+        )
+        .api_route(
+            "/v1/locations/{id}/stock",
+            get_with(stock_by_location, about("What is at a location")),
+        )
+        .api_route(
+            "/v1/materials/{id}/stock",
+            get_with(stock_by_material, about("Where a material is")),
+        )
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewReceipt {
     /// Chosen by the client, so that a repeated request counts once.
@@ -42,7 +63,7 @@ struct NewReceipt {
     to_location_id: LocationId,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewMove {
     /// Chosen by the client, so that a repeated request counts once.
@@ -59,7 +80,7 @@ struct NewMove {
     to_hu: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewCorrection {
     /// Chosen by the client, so that a repeated request counts once.
@@ -75,7 +96,7 @@ struct NewCorrection {
     reason: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 struct MovementCreated {
     id: MovementId,
     /// The pallet the goods arrived on; a new one when they left another.
@@ -178,9 +199,9 @@ async fn move_pallet(
     Work { org, db }: Work,
     Path(warehouse): Path<WarehouseId>,
     Json(body): Json<PalletMove>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Done, ApiError> {
     db.move_pallet(org, warehouse, &body).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Done)
 }
 
 async fn stock_by_location(

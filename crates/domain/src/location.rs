@@ -3,14 +3,14 @@ use serde::{Deserialize, Serialize};
 use crate::{Cells, Error, WarehouseSettings, text};
 
 /// The shape of a location code, e.g. zone-column-level-position: `A-01-00-1`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LocationTemplate {
     pub separator: char,
     pub segments: Vec<Segment>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Segment {
     pub part: Part,
@@ -19,7 +19,7 @@ pub struct Segment {
 }
 
 /// Zone and aisle are letters and digits; the others are numbers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Part {
     Zone,
@@ -44,7 +44,7 @@ impl Default for LocationTemplate {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LocationKind {
     Storage,
@@ -56,7 +56,7 @@ pub enum LocationKind {
     Lost,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct LocationParts {
     pub zone: Option<String>,
     pub aisle: Option<String>,
@@ -66,7 +66,7 @@ pub struct LocationParts {
 }
 
 /// What a location code means in a given warehouse.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct ResolvedLocation {
     pub code: String,
     pub kind: LocationKind,
