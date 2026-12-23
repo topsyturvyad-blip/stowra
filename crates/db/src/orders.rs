@@ -1051,10 +1051,13 @@ impl Work {
             "SELECT s.id, c.code AS location_code, s.hu, s.batch, s.expiry, s.quantity,
                     (SELECT coalesce(sum(r.quantity), 0)::bigint FROM reservation r
                      WHERE r.organization_id = s.organization_id AND r.stock_id = s.id) AS reserved,
-                    NOT EXISTS (SELECT FROM stock o
-                                WHERE o.organization_id = s.organization_id
-                                  AND o.stock_owner_id = s.stock_owner_id
-                                  AND o.hu = s.hu AND o.id <> s.id AND o.quantity > 0) AS alone
+                    -- Not EXISTS: PostgreSQL would read the whole stock for it. And the
+                    -- + 0 keeps it off the index of the constraint, which is slow to search.
+                    (SELECT true FROM stock o
+                     WHERE o.organization_id = s.organization_id
+                       AND o.stock_owner_id = s.stock_owner_id
+                       AND o.hu = s.hu AND o.id <> s.id AND o.quantity + 0 > 0
+                     LIMIT 1) IS NULL AS alone
              FROM stock s
              JOIN location c ON c.organization_id = s.organization_id AND c.id = s.location_id
              WHERE s.warehouse_id = $1 AND s.material_id = $2 AND s.quantity > 0",

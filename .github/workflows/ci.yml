@@ -32,3 +32,5 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Speed with a million movements
+        run: cargo test --locked --test million -- --ignored --nocapture

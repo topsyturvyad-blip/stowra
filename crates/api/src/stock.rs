@@ -12,7 +12,7 @@ use stowra_domain::*;
 
 use crate::{
     Answer, App, Created, Json,
-    auth::{Manage, Read, Work},
+    auth::{Audit, Manage, Read, Work},
     created,
     error::ApiError,
     openapi::{Done, about},
@@ -20,6 +20,15 @@ use crate::{
 
 pub(crate) fn routes() -> ApiRouter<App> {
     ApiRouter::new()
+        .api_route(
+            "/v1/stock-check",
+            get_with(
+                check_stock,
+                about(
+                    "Add up the whole ledger and compare: where the stock differs, always nothing",
+                ),
+            ),
+        )
         .api_route(
             "/v1/warehouses/{id}/receipts",
             post_with(post_receipt, about("Receive goods without a delivery")),
@@ -209,6 +218,10 @@ async fn stock_by_location(
     Path(id): Path<LocationId>,
 ) -> Answer<Vec<StockRow>> {
     Ok(axum::Json(db.stock(org, StockFilter::Location(id)).await?))
+}
+
+async fn check_stock(Audit { org, db }: Audit) -> Answer<Vec<StockDifference>> {
+    Ok(axum::Json(db.stock_differences(org).await?))
 }
 
 async fn stock_by_material(

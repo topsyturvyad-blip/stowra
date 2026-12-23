@@ -43,6 +43,20 @@ pub struct StockRow {
     pub reserved: i64,
 }
 
+/// A line of the stock that is not what the ledger says.
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, schemars::JsonSchema)]
+pub struct StockDifference {
+    pub location_id: Uuid,
+    pub location_code: String,
+    pub material_id: Uuid,
+    pub material_code: String,
+    pub hu: Option<String>,
+    pub batch: Option<String>,
+    pub expiry: Option<NaiveDate>,
+    pub in_stock: i64,
+    pub in_ledger: i64,
+}
+
 impl Db {
     /// Posts a receipt, move or correction and returns the pallet the goods
     /// arrived on.
@@ -133,6 +147,36 @@ impl Db {
             work.apply(MovementId::new(), &movement).await?;
         }
         work.commit().await
+    }
+
+    /// Adds the whole ledger up again and compares it with the current stock,
+    /// line by line. The answer is always empty, or somebody has changed the
+    /// database by hand.
+    pub async fn stock_differences(&self, org: OrganizationId) -> Result<Vec<StockDifference>> {
+        let mut tx = self.begin(org).await?;
+        // One statement sees one moment, also while others are working.
+        Ok(sqlx::query_as(
+            "SELECT location_id, l.code AS location_code, material_id, m.code AS material_code,
+                    d.hu, d.batch, d.expiry, d.in_stock, d.in_ledger
+             FROM (SELECT location_id, material_id, hu, batch, expiry,
+                          sum(stock)::bigint AS in_stock, sum(ledger)::bigint AS in_ledger
+                   FROM (SELECT to_location_id AS location_id, material_id, to_hu AS hu, batch,
+                                expiry, 0 AS stock, quantity AS ledger
+                         FROM movement WHERE to_location_id IS NOT NULL
+                         UNION ALL
+                         SELECT from_location_id, material_id, hu, batch, expiry, 0, -quantity
+                         FROM movement WHERE from_location_id IS NOT NULL
+                         UNION ALL
+                         SELECT location_id, material_id, hu, batch, expiry, quantity, 0
+                         FROM stock) legs
+                   GROUP BY 1, 2, 3, 4, 5
+                   HAVING sum(stock) <> sum(ledger)) d
+             JOIN location l ON l.id = d.location_id
+             JOIN material m ON m.id = d.material_id
+             ORDER BY l.code, m.code",
+        )
+        .fetch_all(&mut *tx)
+        .await?)
     }
 
     /// Current stock on a location or of a material; empty lines are left out.

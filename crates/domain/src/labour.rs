@@ -98,9 +98,16 @@ fn merge(mut spans: Vec<Span>) -> Vec<Span> {
 
 /// Seconds that are in both; each list is merged.
 fn common(a: &[Span], b: &[Span]) -> i64 {
-    a.iter()
-        .flat_map(|a| b.iter().map(|b| overlap(*a, *b)))
-        .sum()
+    let (mut i, mut j, mut seconds) = (0, 0, 0);
+    while let (Some(first), Some(second)) = (a.get(i), b.get(j)) {
+        seconds += overlap(*first, *second);
+        if first.1 < second.1 {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    seconds
 }
 
 impl WarehouseSettings {

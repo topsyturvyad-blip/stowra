@@ -35,7 +35,7 @@ pub use orders::{
     OrderView, PickFrom, PickRequest, ReservationView, ScanRequest, StepRequest, StepView,
 };
 pub use papers::{DeliveryNote, Goods, Label, NoteLine};
-pub use stock::{PalletMove, StockFilter, StockRow};
+pub use stock::{PalletMove, StockDifference, StockFilter, StockRow};
 pub use waves::{
     CollectLine, CollectRequest, DistributeRequest, NewWave, ToDistribute, WaveOrder, WaveView,
 };
@@ -103,7 +103,7 @@ impl Db {
             .max_connections(2)
             .connect_lazy_with(options.clone().options([("role", "stowra_worker")]));
         let pool = PgPoolOptions::new()
-            .connect_with(options.options([("role", "stowra_app")]))
+            .connect_with(options.options([("role", "stowra_app"), ("jit", "off")]))
             .await?;
         Ok(Self {
             pool,

@@ -95,3 +95,30 @@ Settings per warehouse: `norms` (seconds per task and per piece for each kind of
 - The demo found a fault in step 4: collected goods could not be split by order on the place where they lie, unless they went onto another pallet. A shop without pallets could not finish a wave. Fixed, with a test. Splitting in place leaves no movement, so it is not in the measured work.
 - `docker-compose.yml` is for trying out on one computer, not for live use.
 - CI in GitHub Actions: formatting, clippy and all tests with PostgreSQL 16.
+
+## Step 10: speed and reliability
+
+`cargo test --test million -- --ignored --nocapture` fills a database with 1,000,500 movements (345,000 pallets, 2,000 materials, 40,000 places, 20 people) and measures through the real code. It fails if the median of anything an operator waits for reaches 100 ms. CI runs it too.
+
+Measured in a small cloud machine with 4 cores, unoptimized build, PostgreSQL 16 with default settings:
+
+| | half under | 95% under |
+|---|---|---|
+| what is at a location | 2.0 ms | 3.0 ms |
+| where a material is | 5.2 ms | 6.1 ms |
+| receive goods | 4.2 ms | 5.7 ms |
+| move a pallet | 5.6 ms | 7.7 ms |
+| import and reserve an order of 5 lines | 44.8 ms | 72.4 ms |
+| pick a line | 8.9 ms | 12.3 ms |
+| issue an order | 15.1 ms | 18.2 ms |
+| list of orders | 2.9 ms | 3.4 ms |
+| newest 100 movements | 9.3 ms | 11.8 ms |
+| audit log | 3.1 ms | 3.9 ms |
+| performance report, 1 day / 31 days | 48 ms / 755 ms | 53 ms / 935 ms |
+| compare all stock with the ledger | 3.2 s | |
+
+Eight operators at once with goods of the same stock owner: 241 receipts per second. Different stock owners do not wait for each other.
+
+- The cache of the stock is the `stock` table. The database itself updates it in the same transaction as the ledger, so there is no moment in which they differ. `GET /v1/stock-check` adds up the whole ledger and compares; a test changes the stock by hand and expects it to be found.
+- Found by measuring and fixed: empty stock lines stayed forever, so the receiving zone got slower with every pallet that ever passed it; the search for goods used a slow index (131 ms instead of 45); the monthly report compared every record with every other (9 s instead of 0.8).
+- The million is loaded without the stock trigger and the stock added up once at the end, because row by row it takes several minutes. All measured operations use the trigger.

@@ -235,8 +235,9 @@ impl Demo {
                        UNION ALL
                        SELECT from_location_id, material_id, hu, batch, expiry, -quantity
                        FROM movement WHERE from_location_id IS NOT NULL) legs
-                 GROUP BY 1, 2, 3, 4, 5),
-             current AS (SELECT location_id, material_id, hu, batch, expiry, quantity FROM stock)
+                 GROUP BY 1, 2, 3, 4, 5 HAVING sum(quantity) <> 0),
+             current AS (SELECT location_id, material_id, hu, batch, expiry, quantity FROM stock
+                         WHERE quantity <> 0)
              SELECT count(*) FROM ((TABLE ledger EXCEPT TABLE current)
                                    UNION ALL (TABLE current EXCEPT TABLE ledger)) d",
         )

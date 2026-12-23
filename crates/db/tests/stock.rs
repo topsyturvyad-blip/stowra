@@ -335,3 +335,37 @@ async fn application_cannot_rewrite_history(_: PgPoolOptions, options: PgConnect
     owner.close().await;
     db.close().await;
 }
+
+/// Empty lines go, and a stock changed by hand is found out.
+#[sqlx::test(migrations = false)]
+async fn the_stock_check_finds_tampering(pool: PgPoolOptions, options: PgConnectOptions) {
+    let db = Db::connect(options.clone()).await.unwrap();
+    let demo = Demo::new(&db).await;
+    demo.receive(5).await;
+    demo.post(5, demo.a_to_b()).await.unwrap();
+    assert_eq!(db.stock_differences(demo.org).await.unwrap(), []);
+
+    let own = pool.connect_with(options).await.unwrap();
+    let mut tx = own.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.organization_id', $1, true)")
+        .bind(demo.org.0.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let lines: i64 = sqlx::query_scalar("SELECT count(*) FROM stock")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(lines, 1);
+    sqlx::query("UPDATE stock SET quantity = 7")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let found = db.stock_differences(demo.org).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].location_code, "A-01-10-1");
+    assert_eq!((found[0].in_stock, found[0].in_ledger), (7, 5));
+    own.close().await;
+    db.close().await;
+}
