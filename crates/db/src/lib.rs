@@ -1,7 +1,9 @@
 //! PostgreSQL storage. Every query runs inside [`Db::begin`], which tells the
 //! database whose data the transaction may touch.
 
+mod orders;
 mod stock;
+mod work;
 
 use sqlx::{
     Connection, PgConnection, PgPool, Postgres, Transaction,
@@ -13,7 +15,11 @@ use stowra_domain::{
     Warehouse, WarehouseId, WarehouseSettings,
 };
 
-pub use stock::{StockFilter, StockRow};
+pub use orders::{
+    IssueLine, IssueRequest, LineView, NotHereRequest, OrderView, PickFrom, PickRequest,
+    ReservationView, ScanRequest,
+};
+pub use stock::{PalletMove, StockFilter, StockRow};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -38,11 +44,13 @@ impl From<sqlx::Error> for DbError {
                 Some("stock_owner") => "stock owner",
                 Some("location") => "location",
                 Some("material") => "material",
-                Some("movement") => "a different movement with this id",
+                Some("movement") => "a movement with this id",
                 _ => "record",
             })
         } else if db.is_foreign_key_violation() {
             Self::NotFound("warehouse, location, stock owner or material")
+        } else if db.constraint() == Some("pallet_in_one_place") {
+            Self::Rule(stowra_domain::Error::PalletElsewhere)
         } else {
             Self::Sqlx(error)
         }
@@ -133,19 +141,7 @@ impl Db {
     }
 
     pub async fn warehouse(&self, org: OrganizationId, id: WarehouseId) -> Result<Warehouse> {
-        let mut tx = self.begin(org).await?;
-        let (name, Json(settings)): (String, Json<WarehouseSettings>) =
-            sqlx::query_as("SELECT name, settings FROM warehouse WHERE id = $1")
-                .bind(id.0)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(DbError::NotFound("warehouse"))?;
-        Ok(Warehouse {
-            id,
-            organization_id: org,
-            name,
-            settings,
-        })
+        load_warehouse(&mut *self.begin(org).await?, org, id).await
     }
 
     pub async fn create_stock_owner(&self, owner: &StockOwner) -> Result<()> {
@@ -163,19 +159,7 @@ impl Db {
     }
 
     pub async fn stock_owner(&self, org: OrganizationId, id: StockOwnerId) -> Result<StockOwner> {
-        let mut tx = self.begin(org).await?;
-        let (name, Json(settings)): (String, Json<StockOwnerSettings>) =
-            sqlx::query_as("SELECT name, settings FROM stock_owner WHERE id = $1")
-                .bind(id.0)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(DbError::NotFound("stock owner"))?;
-        Ok(StockOwner {
-            id,
-            organization_id: org,
-            name,
-            settings,
-        })
+        load_stock_owner(&mut *self.begin(org).await?, org, id).await
     }
 
     pub async fn create_location(&self, location: &Location) -> Result<()> {
@@ -207,4 +191,42 @@ impl Db {
         .await?;
         Ok(tx.commit().await?)
     }
+}
+
+async fn load_warehouse(
+    tx: &mut PgConnection,
+    org: OrganizationId,
+    id: WarehouseId,
+) -> Result<Warehouse> {
+    let (name, Json(settings)): (String, Json<WarehouseSettings>) =
+        sqlx::query_as("SELECT name, settings FROM warehouse WHERE id = $1")
+            .bind(id.0)
+            .fetch_optional(tx)
+            .await?
+            .ok_or(DbError::NotFound("warehouse"))?;
+    Ok(Warehouse {
+        id,
+        organization_id: org,
+        name,
+        settings,
+    })
+}
+
+async fn load_stock_owner(
+    tx: &mut PgConnection,
+    org: OrganizationId,
+    id: StockOwnerId,
+) -> Result<StockOwner> {
+    let (name, Json(settings)): (String, Json<StockOwnerSettings>) =
+        sqlx::query_as("SELECT name, settings FROM stock_owner WHERE id = $1")
+            .bind(id.0)
+            .fetch_optional(tx)
+            .await?
+            .ok_or(DbError::NotFound("stock owner"))?;
+    Ok(StockOwner {
+        id,
+        organization_id: org,
+        name,
+        settings,
+    })
 }

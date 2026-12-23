@@ -1,115 +1,13 @@
 //! Runs on a real PostgreSQL; every test gets its own throw-away database.
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use stowra_db::{Db, DbError, StockFilter};
+use stowra_db::{Db, DbError, PalletMove};
 use stowra_domain::{
-    Action, BatchTracking, Error, Item, Location, LocationId, Material, Movement, MovementId,
-    Organization, OrganizationId, Quantity, StockOwner, StockOwnerSettings, Warehouse, WarehouseId,
-    WarehouseSettings,
+    Action, BatchTracking, Error, MovementId, PalletUse, Role, SerialTracking, StockOwnerSettings,
 };
 
-struct Demo {
-    db: Db,
-    org: OrganizationId,
-    warehouse: WarehouseId,
-    a: LocationId,
-    b: LocationId,
-    item: Item,
-}
-
-impl Demo {
-    async fn new(db: &Db) -> Self {
-        Self::with(db, StockOwnerSettings::default()).await
-    }
-
-    async fn with(db: &Db, settings: StockOwnerSettings) -> Self {
-        let org = Organization::new("Demo Logistics").unwrap();
-        db.create_organization(&org, "secret").await.unwrap();
-        let warehouse = Warehouse::new(org.id, "Main", WarehouseSettings::default()).unwrap();
-        db.create_warehouse(&warehouse).await.unwrap();
-        let owner = StockOwner::new(org.id, "Demo Shop", settings).unwrap();
-        db.create_stock_owner(&owner).await.unwrap();
-        let material = Material::new(&owner, "chair-1", "Chair").unwrap();
-        db.create_material(&material).await.unwrap();
-        let [a, b] = ["A-01-00-1", "A-01-10-1"].map(|c| Location::new(&warehouse, c).unwrap());
-        db.create_location(&a).await.unwrap();
-        db.create_location(&b).await.unwrap();
-        Self {
-            db: db.clone(),
-            org: org.id,
-            warehouse: warehouse.id,
-            a: a.id,
-            b: b.id,
-            item: Item::new(owner.id, material.id, "", "", None).unwrap(),
-        }
-    }
-
-    async fn post(&self, quantity: i64, action: Action) -> Result<(), DbError> {
-        self.post_as(MovementId::new(), quantity, action).await
-    }
-
-    async fn post_as(&self, id: MovementId, quantity: i64, action: Action) -> Result<(), DbError> {
-        let quantity = Quantity::new(quantity).unwrap();
-        let movement = Movement::new(self.item.clone(), quantity, action).unwrap();
-        self.db
-            .post_movement(self.org, self.warehouse, id, &movement)
-            .await
-    }
-
-    async fn receive(&self, quantity: i64) {
-        self.post(quantity, Action::Receipt { to: self.a })
-            .await
-            .unwrap();
-    }
-
-    fn a_to_b(&self) -> Action {
-        Action::Move {
-            from: self.a,
-            to: self.b,
-        }
-    }
-
-    async fn reserve(&self, quantity: i64, order: &str) -> Result<(), DbError> {
-        let quantity = Quantity::new(quantity).unwrap();
-        self.db
-            .reserve(self.org, self.a, &self.item, quantity, order)
-            .await
-            .map(drop)
-    }
-
-    /// (on hand, reserved)
-    async fn at(&self, location: LocationId) -> (i64, i64) {
-        let rows = self
-            .db
-            .stock(self.org, StockFilter::Location(location))
-            .await
-            .unwrap();
-        rows.iter()
-            .fold((0, 0), |(q, r), row| (q + row.quantity, r + row.reserved))
-    }
-
-    /// Recomputes stock from the ledger and compares line by line.
-    async fn assert_stock_agrees_with_ledger(&self) {
-        let mut tx = self.db.begin(self.org).await.unwrap();
-        let wrong: i64 = sqlx::query_scalar(
-            "WITH ledger AS (
-                 SELECT location_id, material_id, hu, batch, expiry, sum(quantity)::bigint AS quantity
-                 FROM (SELECT to_location_id AS location_id, material_id, hu, batch, expiry, quantity
-                       FROM movement WHERE to_location_id IS NOT NULL
-                       UNION ALL
-                       SELECT from_location_id, material_id, hu, batch, expiry, -quantity
-                       FROM movement WHERE from_location_id IS NOT NULL) legs
-                 GROUP BY 1, 2, 3, 4, 5),
-             current AS (SELECT location_id, material_id, hu, batch, expiry, quantity FROM stock)
-             SELECT count(*) FROM ((TABLE ledger EXCEPT TABLE current)
-                                   UNION ALL (TABLE current EXCEPT TABLE ledger)) d",
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-        assert_eq!(wrong, 0, "stock and ledger disagree");
-    }
-}
+mod common;
+use common::Demo;
 
 fn assert_short(result: Result<(), DbError>) {
     assert!(
@@ -142,53 +40,80 @@ async fn every_movement_keeps_stock_and_ledger_equal(_: PgPoolOptions, options: 
     )
     .await
     .unwrap();
-    demo.post(
-        5,
-        Action::Pick {
-            from: demo.a,
-            to: demo.b,
-            order_ref: "SO-1".into(),
-        },
-    )
-    .await
-    .unwrap();
-    demo.post(
-        3,
-        Action::Issue {
-            from: demo.b,
-            order_ref: "SO-1".into(),
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(demo.at(demo.a).await, (0, 0));
-    assert_eq!(demo.at(demo.b).await, (8, 0));
-    assert_short(demo.post(1, demo.a_to_b()).await);
+    assert_eq!(demo.at(demo.a).await, (5, 0));
+    assert_eq!(demo.at(demo.b).await, (6, 0));
+    assert_short(demo.post(6, demo.a_to_b()).await);
     demo.assert_stock_agrees_with_ledger().await;
     db.close().await;
 }
 
 #[sqlx::test(migrations = false)]
-async fn reservations_follow_a_move_until_issued(_: PgPoolOptions, options: PgConnectOptions) {
+async fn reservations_follow_a_move(_: PgPoolOptions, options: PgConnectOptions) {
     let db = Db::connect(options).await.unwrap();
     let demo = Demo::new(&db).await;
     demo.receive(10).await;
-    demo.reserve(6, "SO-1").await.unwrap();
-    assert_short(demo.reserve(5, "SO-2").await);
-
+    demo.order("SO-1", None, 6).await.unwrap();
     demo.post(7, demo.a_to_b()).await.unwrap(); // 4 free + 3 of SO-1
     assert_eq!(demo.at(demo.a).await, (3, 3));
     assert_eq!(demo.at(demo.b).await, (7, 3));
     demo.post(3, demo.a_to_b()).await.unwrap();
     assert_eq!(demo.at(demo.b).await, (10, 6));
+    demo.assert_stock_agrees_with_ledger().await;
+    db.close().await;
+}
 
-    let issue = |order: &str| Action::Issue {
-        from: demo.b,
-        order_ref: order.into(),
+#[sqlx::test(migrations = false)]
+async fn goods_leave_a_pallet_or_go_with_it(_: PgPoolOptions, options: PgConnectOptions) {
+    let db = Db::connect(options).await.unwrap();
+    for (pallets, new_hu) in [
+        (PalletUse::Optional, None),
+        (PalletUse::Required, Some("P1")),
+    ] {
+        let settings = StockOwnerSettings {
+            pallets,
+            ..Default::default()
+        };
+        let demo = Demo::with(&db, settings).await;
+        demo.put(demo.a, "HU-1", "", 10).await;
+        let post = |quantity| demo.post_item("HU-1", "", quantity, demo.a_to_b());
+        assert_eq!(post(4).await.unwrap().as_deref(), new_hu);
+        // The other 6 are all that is left on it, so the pallet itself goes.
+        assert_eq!(post(6).await.unwrap().as_deref(), Some("HU-1"));
+        assert_eq!(demo.at(demo.b).await, (10, 0));
+        demo.assert_stock_agrees_with_ledger().await;
+    }
+    db.close().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_pallet_is_in_one_place_and_moves_whole(_: PgPoolOptions, options: PgConnectOptions) {
+    let db = Db::connect(options).await.unwrap();
+    let settings = StockOwnerSettings {
+        batches: BatchTracking::Yes,
+        ..Default::default()
     };
-    assert_short(demo.post(5, issue("SO-2")).await);
-    demo.post(6, issue("SO-1")).await.unwrap();
-    assert_eq!(demo.at(demo.b).await, (4, 0));
+    let demo = Demo::with(&db, settings).await;
+    demo.put(demo.a, "HU-1", "B1", 10).await;
+    demo.put(demo.a, "HU-1", "B2", 5).await;
+    let elsewhere = Action::Receipt { to: demo.b };
+    assert!(matches!(
+        demo.post_item("HU-1", "B1", 1, elsewhere).await,
+        Err(DbError::Rule(Error::PalletElsewhere))
+    ));
+
+    demo.order("SO-1", None, 12).await.unwrap();
+    let request = PalletMove {
+        id: Some(MovementId::new().0),
+        stock_owner_id: demo.item.stock_owner_id,
+        hu: "hu-1".into(),
+        to_location_id: demo.b,
+    };
+    for _ in 0..2 {
+        let moved = db.move_pallet(demo.org, demo.warehouse, &request).await;
+        moved.unwrap(); // sent twice, moved once
+    }
+    assert_eq!(demo.at(demo.a).await, (0, 0));
+    assert_eq!(demo.at(demo.b).await, (15, 12));
     demo.assert_stock_agrees_with_ledger().await;
     db.close().await;
 }
@@ -247,11 +172,21 @@ async fn receipt_obeys_owner_settings(_: PgPoolOptions, options: PgConnectOption
 #[sqlx::test(migrations = false)]
 async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: PgConnectOptions) {
     let db = Db::connect(options).await.unwrap();
-    let ours = Demo::new(&db).await;
+    let settings = StockOwnerSettings {
+        serials: SerialTracking::Optional,
+        ..Default::default()
+    };
+    let ours = Demo::with(&db, settings).await;
     let theirs = Demo::new(&db).await;
     ours.receive(5).await;
-    ours.reserve(1, "SO-1").await.unwrap();
+    let order = ours.order("SO-1", None, 1).await.unwrap();
+    ours.scan(&order, Role::Operator, &["S1"]).await.unwrap();
+    assert!(matches!(
+        db.order(theirs.org, order.id).await,
+        Err(DbError::NotFound(_))
+    ));
 
+    let mut own = db.begin(ours.org).await.unwrap();
     let mut tx = db.begin(theirs.org).await.unwrap();
     let tables: Vec<(String, bool)> = sqlx::query_as(
         "SELECT relname::text, relrowsecurity AND relforcerowsecurity FROM pg_class
@@ -261,17 +196,22 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     .fetch_all(&mut *tx)
     .await
     .unwrap();
-    assert!(tables.len() >= 8);
+    assert!(tables.len() >= 12);
     for (table, protected) in tables {
         assert!(protected, "{table} has no row level security");
         // Asks for the other organization by name; the database must refuse.
         let sql = format!("SELECT count(*) FROM {table} WHERE organization_id = $1");
-        let visible: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .bind(ours.org.0)
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
-        assert_eq!(visible, 0, "{table} leaks rows");
+        let mut counts = vec![];
+        for reader in [&mut own, &mut tx] {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.clone()))
+                .bind(ours.org.0)
+                .fetch_one(&mut **reader)
+                .await
+                .unwrap();
+            counts.push(count);
+        }
+        assert!(counts[0] > 0, "{table} is empty, so this proves nothing");
+        assert_eq!(counts[1], 0, "{table} leaks rows");
     }
     let forged = sqlx::query(
         "INSERT INTO warehouse (organization_id, id, name, settings)
@@ -281,7 +221,7 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     .execute(&mut *tx)
     .await;
     assert!(forged.is_err());
-    drop(tx);
+    drop((own, tx)); // or close() below would wait for them
 
     // Goods cannot be moved onto another organization's location either.
     ours.post(

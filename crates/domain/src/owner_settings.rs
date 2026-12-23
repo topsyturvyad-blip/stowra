@@ -157,7 +157,35 @@ impl MaterialCodeRules {
     }
 }
 
+/// The pallet goods arrive on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArriveOn {
+    Pallet(String),
+    /// A new pallet, which needs a number.
+    NewPallet,
+    Loose,
+}
+
 impl StockOwnerSettings {
+    /// A whole pallet keeps its number. Goods taken off one become loose, or
+    /// get a new pallet when this owner keeps everything on pallets.
+    pub fn arrive_on(
+        &self,
+        from: Option<&str>,
+        whole: bool,
+        chosen: Option<&str>,
+    ) -> Result<ArriveOn, Error> {
+        match (chosen, from) {
+            (Some(_), _) if self.pallets == PalletUse::None => {
+                Err(Error::NotUsed { field: "to_hu" })
+            }
+            (Some(hu), _) => Ok(ArriveOn::Pallet(hu.to_owned())),
+            (None, Some(hu)) if whole => Ok(ArriveOn::Pallet(hu.to_owned())),
+            (None, Some(_)) if self.pallets == PalletUse::Required => Ok(ArriveOn::NewPallet),
+            (None, _) => Ok(ArriveOn::Loose),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
         let rules = &self.pick_strategy;
         let repeated = (1..rules.len()).any(|i| rules[..i].contains(&rules[i]));
@@ -246,6 +274,32 @@ mod tests {
         assert_eq!(
             MaterialCodeRules::default().normalize("00ab-1").unwrap(),
             "00AB-1"
+        );
+    }
+
+    #[test]
+    fn goods_taken_off_a_pallet() {
+        let with = |pallets| StockOwnerSettings {
+            pallets,
+            ..Default::default()
+        };
+        let optional = with(PalletUse::Optional);
+        let p1 = Ok(ArriveOn::Pallet("P1".into()));
+        assert_eq!(optional.arrive_on(Some("P1"), true, None), p1);
+        assert_eq!(optional.arrive_on(Some("P2"), false, Some("P1")), p1);
+        assert_eq!(
+            optional.arrive_on(Some("P1"), false, None),
+            Ok(ArriveOn::Loose)
+        );
+        let required = with(PalletUse::Required);
+        assert_eq!(
+            required.arrive_on(Some("P1"), false, None),
+            Ok(ArriveOn::NewPallet)
+        );
+        assert!(
+            with(PalletUse::None)
+                .arrive_on(None, false, Some("P1"))
+                .is_err()
         );
     }
 

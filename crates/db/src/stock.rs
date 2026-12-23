@@ -1,13 +1,24 @@
 use chrono::NaiveDate;
-use serde::Serialize;
-use sqlx::PgConnection;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use stowra_domain::{
     Action, Item, LocationId, MaterialId, Movement, MovementId, OrganizationId, Quantity,
-    Reservation, ReservationId, StockLine, WarehouseId,
+    StockOwnerId, WarehouseId,
 };
 use uuid::Uuid;
 
-use crate::{Db, DbError, Result};
+use crate::{Db, DbError, Result, work::Work};
+
+/// Request to move a whole pallet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PalletMove {
+    /// Chosen by the client, so that a repeated request counts once.
+    pub id: Option<Uuid>,
+    pub stock_owner_id: StockOwnerId,
+    pub hu: String,
+    pub to_location_id: LocationId,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum StockFilter {
@@ -33,8 +44,8 @@ pub struct StockRow {
 }
 
 impl Db {
-    /// Writes one movement to the ledger; the database updates current stock in
-    /// the same transaction and the reservations follow the goods.
+    /// Posts a receipt, move or correction and returns the pallet the goods
+    /// arrived on.
     ///
     /// Safe to repeat: the same movement sent again with the same `id` (a phone
     /// with weak signal) changes nothing.
@@ -44,123 +55,75 @@ impl Db {
         warehouse: WarehouseId,
         id: MovementId,
         movement: &Movement,
-    ) -> Result<()> {
-        let item = &movement.item;
-        let (from, to) = (movement.action.from(), movement.action.to());
-        let (kind, order_ref, reason) = match &movement.action {
-            Action::Receipt { .. } => ("receipt", None, None),
-            Action::Move { .. } => ("move", None, None),
-            Action::Pick { order_ref, .. } => ("pick", Some(order_ref), None),
-            Action::Issue { order_ref, .. } => ("issue", Some(order_ref), None),
-            Action::CorrectionUp { reason, .. } | Action::CorrectionDown { reason, .. } => {
-                ("correction", None, Some(reason))
-            }
+    ) -> Result<Option<String>> {
+        let payload = json!({ "movement": movement, "warehouse": warehouse });
+        let Some(tx) = self.begin_once(org, Some(id.0), payload).await? else {
+            let mut tx = self.begin(org).await?;
+            return Ok(
+                sqlx::query_scalar("SELECT to_hu FROM movement WHERE id = $1")
+                    .bind(id.0)
+                    .fetch_one(&mut *tx)
+                    .await?,
+            );
         };
-
-        let owner = self.stock_owner(org, item.stock_owner_id).await?;
-        let mut tx = self.begin(org).await?;
-        lock_material(&mut tx, item.material_id).await?;
-
-        let same: Option<bool> = sqlx::query_scalar(
-            "SELECT (warehouse_id, kind, stock_owner_id, material_id, hu, batch, expiry,
-                     from_location_id, to_location_id, quantity, order_ref, reason)
-                 IS NOT DISTINCT FROM ($2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-             FROM movement WHERE id = $1",
-        )
-        .bind(id.0)
-        .bind(warehouse.0)
-        .bind(kind)
-        .bind(item.stock_owner_id.0)
-        .bind(item.material_id.0)
-        .bind(&item.hu)
-        .bind(&item.batch)
-        .bind(item.expiry)
-        .bind(from.map(|id| id.0))
-        .bind(to.map(|id| id.0))
-        .bind(movement.quantity.get())
-        .bind(order_ref)
-        .bind(reason)
-        .fetch_optional(&mut *tx)
-        .await?;
-        match same {
-            Some(true) => return Ok(()),
-            Some(false) => return Err(DbError::AlreadyExists("a different movement with this id")),
-            None => {}
+        let mut work = Work::start(tx, org, warehouse, movement.item.stock_owner_id).await?;
+        if movement.action.from().is_none() {
+            work.owner.settings.check_received(&movement.item)?;
         }
-
-        if matches!(movement.action, Action::Receipt { .. }) {
-            owner.settings.check_received(item)?;
-        }
-        let leaving = match from {
-            Some(from) => {
-                let (_, source) = stock_line(&mut tx, from, item).await?;
-                movement.leave(&source)?
-            }
-            None => vec![],
-        };
-
-        sqlx::query(
-            "INSERT INTO movement (organization_id, id, warehouse_id, kind, stock_owner_id,
-                 material_id, hu, batch, expiry, from_location_id, to_location_id, quantity,
-                 order_ref, reason)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
-        )
-        .bind(org.0)
-        .bind(id.0)
-        .bind(warehouse.0)
-        .bind(kind)
-        .bind(item.stock_owner_id.0)
-        .bind(item.material_id.0)
-        .bind(&item.hu)
-        .bind(&item.batch)
-        .bind(item.expiry)
-        .bind(from.map(|id| id.0))
-        .bind(to.map(|id| id.0))
-        .bind(movement.quantity.get())
-        .bind(order_ref)
-        .bind(reason)
-        .execute(&mut *tx)
-        .await?;
-
-        if !leaving.is_empty() {
-            let destination = match to {
-                Some(to) => stock_line(&mut tx, to, item).await?.0,
-                None => None,
-            };
-            for (reservation, quantity) in leaving {
-                carry(&mut tx, reservation, quantity, destination).await?;
-            }
-        }
-        Ok(tx.commit().await?)
+        let moved = work.apply(id, movement).await?;
+        work.commit().await?;
+        Ok(moved.to_hu)
     }
 
-    /// Promises free pieces on one location to an order.
-    pub async fn reserve(
+    /// Moves a pallet with everything on it.
+    pub async fn move_pallet(
         &self,
         org: OrganizationId,
-        location: LocationId,
-        item: &Item,
-        quantity: Quantity,
-        order_ref: &str,
-    ) -> Result<ReservationId> {
-        let mut tx = self.begin(org).await?;
-        lock_material(&mut tx, item.material_id).await?;
-        let (stock_id, line) = stock_line(&mut tx, location, item).await?;
-        line.check_reserve(quantity)?;
-        let id = ReservationId::new();
-        sqlx::query(
-            "INSERT INTO reservation (organization_id, id, stock_id, order_ref, quantity)
-             VALUES ($1, $2, $3, $4, $5)",
+        warehouse: WarehouseId,
+        request: &PalletMove,
+    ) -> Result<()> {
+        let payload = json!({ "pallet_move": request, "warehouse": warehouse });
+        let Some(tx) = self.begin_once(org, request.id, payload).await? else {
+            return Ok(());
+        };
+        let mut work = Work::start(tx, org, warehouse, request.stock_owner_id).await?;
+        let hu = request.hu.trim().to_uppercase();
+        #[derive(sqlx::FromRow)]
+        struct Line {
+            location_id: Uuid,
+            material_id: Uuid,
+            batch: Option<String>,
+            expiry: Option<NaiveDate>,
+            quantity: i64,
+        }
+        let lines: Vec<Line> = sqlx::query_as(
+            "SELECT location_id, material_id, batch, expiry, quantity FROM stock
+             WHERE warehouse_id = $1 AND stock_owner_id = $2 AND hu = $3 AND quantity > 0",
         )
-        .bind(org.0)
-        .bind(id.0)
-        .bind(stock_id)
-        .bind(order_ref)
-        .bind(quantity.get())
-        .execute(&mut *tx)
+        .bind(warehouse.0)
+        .bind(request.stock_owner_id.0)
+        .bind(&hu)
+        .fetch_all(&mut *work.tx)
         .await?;
-        tx.commit().await?;
-        Ok(id)
+        if lines.is_empty() {
+            return Err(DbError::NotFound("pallet"));
+        }
+        for line in lines {
+            let item = Item {
+                stock_owner_id: request.stock_owner_id,
+                material_id: MaterialId(line.material_id),
+                hu: Some(hu.clone()),
+                batch: line.batch,
+                expiry: line.expiry,
+            };
+            let action = Action::Move {
+                from: LocationId(line.location_id),
+                to: request.to_location_id,
+            };
+            let movement = Movement::new(item, Quantity::new(line.quantity)?, action)?.onto(&hu)?;
+            work.apply(MovementId::new(), &movement).await?;
+        }
+        work.commit().await
     }
 
     /// Current stock on a location or of a material; empty lines are left out.
@@ -205,98 +168,4 @@ impl Db {
         .fetch_all(&mut *tx)
         .await?)
     }
-}
-
-/// Makes everything that changes one material's stock wait in line, so two
-/// phones cannot take or reserve the same pieces.
-async fn lock_material(tx: &mut PgConnection, material: MaterialId) -> Result<()> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(material.0.to_string())
-        .execute(tx)
-        .await?;
-    Ok(())
-}
-
-/// The stock line of `item` on `location`: its id, if it exists, and content.
-async fn stock_line(
-    tx: &mut PgConnection,
-    location: LocationId,
-    item: &Item,
-) -> Result<(Option<Uuid>, StockLine)> {
-    let line: Option<(Uuid, i64)> = sqlx::query_as(
-        "SELECT id, quantity FROM stock
-         WHERE location_id = $1 AND stock_owner_id = $2 AND material_id = $3
-           AND hu IS NOT DISTINCT FROM $4 AND batch IS NOT DISTINCT FROM $5
-           AND expiry IS NOT DISTINCT FROM $6",
-    )
-    .bind(location.0)
-    .bind(item.stock_owner_id.0)
-    .bind(item.material_id.0)
-    .bind(&item.hu)
-    .bind(&item.batch)
-    .bind(item.expiry)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((id, on_hand)) = line else {
-        return Ok((None, StockLine::default()));
-    };
-    let reservations: Vec<(Uuid, String, i64)> = sqlx::query_as(
-        "SELECT id, order_ref, quantity FROM reservation
-         WHERE stock_id = $1 ORDER BY created_at, id",
-    )
-    .bind(id)
-    .fetch_all(tx)
-    .await?;
-    let reservations = reservations
-        .into_iter()
-        .map(|(id, order_ref, quantity)| Reservation {
-            id: ReservationId(id),
-            order_ref,
-            quantity,
-        })
-        .collect();
-    Ok((
-        Some(id),
-        StockLine {
-            on_hand,
-            reservations,
-        },
-    ))
-}
-
-/// Takes `quantity` off a reservation and puts it on the `destination` stock
-/// line; without a destination the goods have left and it is fulfilled.
-async fn carry(
-    tx: &mut PgConnection,
-    reservation: ReservationId,
-    quantity: i64,
-    destination: Option<Uuid>,
-) -> Result<()> {
-    if let Some(stock_id) = destination {
-        sqlx::query(
-            "INSERT INTO reservation
-                 (organization_id, id, stock_id, order_ref, quantity, created_at)
-             SELECT organization_id, $2, $3, order_ref, $4, created_at
-             FROM reservation WHERE id = $1",
-        )
-        .bind(reservation.0)
-        .bind(ReservationId::new().0)
-        .bind(stock_id)
-        .bind(quantity)
-        .execute(&mut *tx)
-        .await?;
-    }
-    let emptied = sqlx::query("DELETE FROM reservation WHERE id = $1 AND quantity = $2")
-        .bind(reservation.0)
-        .bind(quantity)
-        .execute(&mut *tx)
-        .await?;
-    if emptied.rows_affected() == 0 {
-        sqlx::query("UPDATE reservation SET quantity = quantity - $2 WHERE id = $1")
-            .bind(reservation.0)
-            .bind(quantity)
-            .execute(tx)
-            .await?;
-    }
-    Ok(())
 }

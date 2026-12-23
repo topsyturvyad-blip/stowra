@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, LocationId, MaterialId, ReservationId, StockOwnerId, text};
+use crate::{Error, LocationId, MaterialId, OrderLineId, ReservationId, StockOwnerId, text};
 
 /// What is standing on a location. Two pieces are the same stock only when all
 /// of this is equal.
@@ -54,14 +54,18 @@ impl Quantity {
 }
 
 /// One line of the append-only ledger.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Movement {
     pub item: Item,
     pub quantity: Quantity,
     pub action: Action,
+    /// Pallet to put the goods on; `None` leaves it to the owner's settings,
+    /// see [`crate::StockOwnerSettings::arrive_on`].
+    pub to_hu: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Action {
     Receipt {
         to: LocationId,
@@ -74,12 +78,12 @@ pub enum Action {
     Pick {
         from: LocationId,
         to: LocationId,
-        order_ref: String,
+        reservation: ReservationId,
     },
     /// Leaves the warehouse for an order.
     Issue {
         from: LocationId,
-        order_ref: String,
+        reservation: ReservationId,
     },
     CorrectionUp {
         at: LocationId,
@@ -115,7 +119,7 @@ impl Action {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reservation {
     pub id: ReservationId,
-    pub order_ref: String,
+    pub order_line_id: OrderLineId,
     pub quantity: i64,
 }
 
@@ -155,19 +159,6 @@ impl Movement {
         }
         let clean = |field, value: String| text::required(field, &value);
         let action = match action {
-            Action::Pick {
-                from,
-                to,
-                order_ref,
-            } => Action::Pick {
-                from,
-                to,
-                order_ref: clean("order_ref", order_ref)?,
-            },
-            Action::Issue { from, order_ref } => Action::Issue {
-                from,
-                order_ref: clean("order_ref", order_ref)?,
-            },
             Action::CorrectionUp { at, reason } => Action::CorrectionUp {
                 at,
                 reason: clean("reason", reason)?,
@@ -176,13 +167,20 @@ impl Movement {
                 at,
                 reason: clean("reason", reason)?,
             },
-            other @ (Action::Receipt { .. } | Action::Move { .. }) => other,
+            other => other,
         };
         Ok(Self {
             item,
             quantity,
             action,
+            to_hu: None,
         })
+    }
+
+    /// Puts the goods on this pallet; blank changes nothing.
+    pub fn onto(mut self, hu: &str) -> Result<Self, Error> {
+        self.to_hu = text::optional_upper("to_hu", hu)?;
+        Ok(self)
     }
 
     /// Checks that `source` can give the goods, and returns how much of each
@@ -191,35 +189,31 @@ impl Movement {
     ///
     /// - A move takes free pieces first; when they run out, the oldest
     ///   reservations go with the goods.
-    /// - A pick or issue uses its own order's reservations first, then free
-    ///   pieces, never what is promised to another order.
+    /// - A pick or issue takes exactly the pieces of its reservation.
     /// - A correction down never takes promised pieces.
     pub fn leave(&self, source: &StockLine) -> Result<Vec<(ReservationId, i64)>, Error> {
         let quantity = self.quantity.get();
         let free = source.free();
-        let shares = |order: Option<&str>, mut wanted: i64| {
-            let mut shares = vec![];
-            for r in &source.reservations {
-                if order.is_none_or(|o| o == r.order_ref) && wanted > 0 {
-                    let share = wanted.min(r.quantity);
-                    wanted -= share;
-                    shares.push((r.id, share));
-                }
-            }
-            shares
-        };
         match &self.action {
             Action::Receipt { .. } | Action::CorrectionUp { .. } => Ok(vec![]),
             Action::CorrectionDown { .. } => require(quantity, free).map(|()| vec![]),
             Action::Move { .. } => {
                 require(quantity, source.on_hand)?;
-                Ok(shares(None, quantity - free))
+                let mut promised = quantity - free;
+                let mut shares = vec![];
+                for r in &source.reservations {
+                    if promised > 0 {
+                        let share = promised.min(r.quantity);
+                        promised -= share;
+                        shares.push((r.id, share));
+                    }
+                }
+                Ok(shares)
             }
-            Action::Pick { order_ref, .. } | Action::Issue { order_ref, .. } => {
-                let own = shares(Some(order_ref), quantity);
-                let promised: i64 = own.iter().map(|(_, share)| share).sum();
-                require(quantity, promised + free)?;
-                Ok(own)
+            Action::Pick { reservation, .. } | Action::Issue { reservation, .. } => {
+                let own = source.reservations.iter().find(|r| r.id == *reservation);
+                require(quantity, own.map_or(0, |r| r.quantity))?;
+                Ok(vec![(*reservation, quantity)])
             }
         }
     }
@@ -234,14 +228,14 @@ mod tests {
         Movement::new(item, Quantity::new(quantity).unwrap(), action).unwrap()
     }
 
-    fn line(on_hand: i64, reserved: &[(&str, i64)]) -> StockLine {
+    fn line(on_hand: i64, reserved: &[i64]) -> StockLine {
         StockLine {
             on_hand,
             reservations: reserved
                 .iter()
-                .map(|&(order_ref, quantity)| Reservation {
+                .map(|&quantity| Reservation {
                     id: ReservationId::new(),
-                    order_ref: order_ref.into(),
+                    order_line_id: OrderLineId::new(),
                     quantity,
                 })
                 .collect(),
@@ -252,13 +246,6 @@ mod tests {
         Action::Move {
             from: LocationId::new(),
             to: LocationId::new(),
-        }
-    }
-
-    fn issue(order_ref: &str) -> Action {
-        Action::Issue {
-            from: LocationId::new(),
-            order_ref: order_ref.into(),
         }
     }
 
@@ -274,12 +261,6 @@ mod tests {
         let at = LocationId::new();
         let actions = [
             relocation(),
-            issue("SO-1"),
-            Action::Pick {
-                from: at,
-                to: LocationId::new(),
-                order_ref: "SO-1".into(),
-            },
             Action::CorrectionDown {
                 at,
                 reason: "damaged".into(),
@@ -293,7 +274,7 @@ mod tests {
 
     #[test]
     fn reservations_follow_a_move() {
-        let source = line(10, &[("SO-1", 3), ("SO-2", 4)]);
+        let source = line(10, &[3, 4]);
         let [first, second] = [source.reservations[0].id, source.reservations[1].id];
         let carried = |quantity| movement(quantity, relocation()).leave(&source);
         // 3 free pieces go first, then the oldest reservation.
@@ -305,19 +286,32 @@ mod tests {
     }
 
     #[test]
-    fn issue_takes_own_reservation_then_free_never_another_orders() {
-        let source = line(10, &[("SO-1", 3), ("SO-2", 4)]);
-        let second = source.reservations[1].id;
-        let leave = |quantity, order| movement(quantity, issue(order)).leave(&source);
-        assert_eq!(leave(2, "SO-2"), Ok(vec![(second, 2)]));
-        assert_eq!(leave(7, "SO-2"), Ok(vec![(second, 4)]));
-        assert_eq!(leave(8, "SO-2"), short(8, 7));
-        assert_eq!(leave(4, "SO-3"), short(4, 3));
+    fn pick_and_issue_take_only_their_own_reservation() {
+        let source = line(10, &[3, 4]);
+        let own = source.reservations[1].id;
+        for (reservation, available) in [(own, 4), (ReservationId::new(), 0)] {
+            let from = LocationId::new();
+            let actions = [
+                Action::Issue { from, reservation },
+                Action::Pick {
+                    from,
+                    to: LocationId::new(),
+                    reservation,
+                },
+            ];
+            for action in actions {
+                let leave = |quantity| movement(quantity, action.clone()).leave(&source);
+                assert_eq!(leave(5), short(5, available));
+                if available > 0 {
+                    assert_eq!(leave(4), Ok(vec![(own, 4)]));
+                }
+            }
+        }
     }
 
     #[test]
     fn promised_pieces_cannot_be_reserved_again_or_corrected_away() {
-        let source = line(10, &[("SO-1", 8)]);
+        let source = line(10, &[8]);
         let quantity = |q| Quantity::new(q).unwrap();
         assert!(source.check_reserve(quantity(2)).is_ok());
         assert!(source.check_reserve(quantity(3)).is_err());

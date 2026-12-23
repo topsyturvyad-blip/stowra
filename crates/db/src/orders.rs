@@ -1,0 +1,792 @@
+use std::collections::HashMap;
+
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+use stowra_domain::{
+    Action, Candidate, Error, Item, LocationId, LocationKind, MaterialId, Movement, MovementId,
+    Order, OrderId, OrderLineId, OrderStatus, OrganizationId, Quantity, ReservationId, ReserveAt,
+    Role, Shortage, StockOwnerId, WarehouseId, clean_serial,
+};
+use uuid::Uuid;
+
+use crate::{Db, DbError, Result, work::Work};
+
+/// An operator confirms taking goods for a reservation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PickRequest {
+    /// Chosen by the client, so that a repeated request counts once.
+    pub id: Option<Uuid>,
+    pub reservation_id: ReservationId,
+    pub quantity: i64,
+    /// Where the picked goods are put down, e.g. the shipping zone.
+    pub to_location_id: LocationId,
+    pub to_hu: Option<String>,
+    /// Set when the operator took other goods than the reserved ones.
+    pub from: Option<PickFrom>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PickFrom {
+    pub location_id: LocationId,
+    pub hu: Option<String>,
+    pub batch: Option<String>,
+    pub expiry: Option<NaiveDate>,
+}
+
+/// "Not here": the reserved goods are not where they should be.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotHereRequest {
+    pub id: Option<Uuid>,
+    pub reservation_id: ReservationId,
+}
+
+/// Scanning the same serial again for the same line changes nothing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScanRequest {
+    pub order_line_id: OrderLineId,
+    pub scanned_by: Role,
+    pub serials: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IssueRequest {
+    pub id: Option<Uuid>,
+    /// Omitted: everything that is picked. A line left out is not issued.
+    pub lines: Option<Vec<IssueLine>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssueLine {
+    pub order_line_id: OrderLineId,
+    pub quantity: i64,
+}
+
+/// An order with its progress.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OrderView {
+    pub id: OrderId,
+    pub warehouse_id: WarehouseId,
+    pub stock_owner_id: StockOwnerId,
+    pub number: String,
+    pub recipient: String,
+    pub planned_date: NaiveDate,
+    pub status: OrderStatus,
+    pub lines: Vec<LineView>,
+    /// What to take from where, and what is already picked.
+    pub reservations: Vec<ReservationView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+pub struct LineView {
+    pub id: Uuid,
+    pub line: i32,
+    pub material_id: Uuid,
+    pub material_code: String,
+    pub batch: Option<String>,
+    pub quantity: i64,
+    pub issued: i64,
+    pub serials: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+pub struct ReservationView {
+    pub id: Uuid,
+    pub order_line_id: Uuid,
+    pub location_id: Uuid,
+    pub location_code: String,
+    pub hu: Option<String>,
+    pub batch: Option<String>,
+    pub expiry: Option<NaiveDate>,
+    pub quantity: i64,
+    pub picked: bool,
+}
+
+/// A reservation together with the goods it points at.
+#[derive(sqlx::FromRow)]
+struct Task {
+    id: Uuid,
+    quantity: i64,
+    order_line_id: Uuid,
+    wanted_batch: Option<String>,
+    stock_id: Uuid,
+    location_id: Uuid,
+    material_id: Uuid,
+    hu: Option<String>,
+    batch: Option<String>,
+    expiry: Option<NaiveDate>,
+    picked_from_location_id: Option<Uuid>,
+    picked_from_hu: Option<String>,
+}
+
+impl Task {
+    fn item(&self, owner: StockOwnerId) -> Item {
+        Item {
+            stock_owner_id: owner,
+            material_id: MaterialId(self.material_id),
+            hu: self.hu.clone(),
+            batch: self.batch.clone(),
+            expiry: self.expiry,
+        }
+    }
+}
+
+/// What an order line still needs.
+#[derive(sqlx::FromRow)]
+struct Need {
+    id: Uuid,
+    line: i32,
+    material_id: Uuid,
+    material_code: String,
+    batch: Option<String>,
+    quantity: i64,
+}
+
+impl Db {
+    /// Saves an order, and reserves its goods when the owner's settings say so;
+    /// if they are too few, nothing is saved. An order number the owner already
+    /// used is skipped: the answer is the existing order and `false`.
+    pub async fn import_order(
+        &self,
+        org: OrganizationId,
+        order: &Order,
+    ) -> Result<(OrderId, bool)> {
+        let tx = self.begin(org).await?;
+        let mut work = Work::start(tx, org, order.warehouse_id, order.stock_owner_id).await?;
+        let existing: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM outbound_order WHERE stock_owner_id = $1 AND number = $2",
+        )
+        .bind(order.stock_owner_id.0)
+        .bind(&order.number)
+        .fetch_optional(&mut *work.tx)
+        .await?;
+        if let Some(id) = existing {
+            return Ok((OrderId(id), false));
+        }
+        sqlx::query(
+            "INSERT INTO outbound_order (organization_id, id, warehouse_id, stock_owner_id,
+                 number, recipient, planned_date)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(org.0)
+        .bind(order.id.0)
+        .bind(order.warehouse_id.0)
+        .bind(order.stock_owner_id.0)
+        .bind(&order.number)
+        .bind(&order.recipient)
+        .bind(order.planned_date)
+        .execute(&mut *work.tx)
+        .await?;
+        for (number, line) in (1..).zip(&order.lines) {
+            let inserted = sqlx::query(
+                "INSERT INTO order_line
+                     (organization_id, id, order_id, line, material_id, batch, quantity)
+                 SELECT organization_id, $1, $2, $3, id, $4, $5 FROM material
+                 WHERE stock_owner_id = $6 AND code = $7",
+            )
+            .bind(line.id.0)
+            .bind(order.id.0)
+            .bind(number)
+            .bind(&line.batch)
+            .bind(line.quantity.get())
+            .bind(order.stock_owner_id.0)
+            .bind(&line.material_code)
+            .execute(&mut *work.tx)
+            .await?;
+            if inserted.rows_affected() == 0 {
+                return Err(DbError::Rule(Error::UnknownMaterial {
+                    line: number,
+                    material: line.material_code.clone(),
+                }));
+            }
+        }
+        if work.owner.settings.reserve_at == ReserveAt::OrderImport {
+            work.reserve_order(order.id).await?;
+        }
+        work.commit().await?;
+        Ok((order.id, true))
+    }
+
+    /// Reserves the goods of an order that was imported without reserving.
+    pub async fn release_order(&self, org: OrganizationId, order: OrderId) -> Result<()> {
+        let tx = self.begin(org).await?;
+        let (mut work, status) = Work::on_order(tx, org, order).await?;
+        match status {
+            OrderStatus::New => work.reserve_order(order).await?,
+            OrderStatus::Reserved => return Ok(()),
+            OrderStatus::Issued => return Err(ISSUED),
+        }
+        work.commit().await
+    }
+
+    pub async fn pick(
+        &self,
+        org: OrganizationId,
+        order: OrderId,
+        request: &PickRequest,
+    ) -> Result<()> {
+        let payload = json!({ "pick": request, "order": order });
+        let Some((mut work, _)) = self.order_work(org, order, request.id, payload).await? else {
+            return Ok(());
+        };
+        let quantity = Quantity::new(request.quantity)?;
+        let task = work.open_task(order, request.reservation_id).await?;
+        let mut item = task.item(work.owner.id);
+        let mut from = LocationId(task.location_id);
+        let mut reservation = request.reservation_id;
+
+        if let Some(other) = &request.from {
+            item = Item::new(
+                work.owner.id,
+                item.material_id,
+                other.hu.as_deref().unwrap_or_default(),
+                other.batch.as_deref().unwrap_or_default(),
+                other.expiry,
+            )?;
+            from = other.location_id;
+            work.owner.settings.check_suits(
+                task.wanted_batch.as_deref(),
+                item.batch.as_deref(),
+                item.expiry,
+                work.today(),
+            )?;
+            let (stock_id, line) = work.stock_line(from, &item).await?;
+            if stock_id != Some(task.stock_id) {
+                line.check_reserve(quantity)?;
+                if quantity.get() > task.quantity {
+                    return Err(DbError::Rule(Error::InsufficientStock {
+                        requested: quantity.get(),
+                        available: task.quantity,
+                    }));
+                }
+                // The promise moves to the goods in the operator's hands.
+                let moved = work
+                    .carry(reservation, quantity.get(), stock_id, None)
+                    .await?;
+                reservation = moved.unwrap_or(reservation);
+            }
+        }
+        let action = Action::Pick {
+            from,
+            to: request.to_location_id,
+            reservation,
+        };
+        let movement = Movement::new(item, quantity, action)?
+            .onto(request.to_hu.as_deref().unwrap_or_default())?;
+        work.apply(MovementId::new(), &movement).await?;
+        work.commit().await
+    }
+
+    /// The operator found nothing: all the system believes to be left there
+    /// goes to the lost-stock location, and every reservation on it, of this
+    /// order or another, looks for goods elsewhere. One that finds none stays
+    /// with the lost goods.
+    pub async fn not_here(
+        &self,
+        org: OrganizationId,
+        order: OrderId,
+        request: &NotHereRequest,
+    ) -> Result<()> {
+        let payload = json!({ "not_here": request, "order": order });
+        let Some((mut work, _)) = self.order_work(org, order, request.id, payload).await? else {
+            return Ok(());
+        };
+        let task = work.open_task(order, request.reservation_id).await?;
+        let (from, to) = (LocationId(task.location_id), work.lost_location().await?);
+        if from == to {
+            return Err(DbError::Rule(Error::NotPossible {
+                problem: "these goods are already lost; find them or correct the stock",
+            }));
+        }
+        let item = task.item(work.owner.id);
+        let (_, line) = work.stock_line(from, &item).await?;
+        let movement = Movement::new(
+            item,
+            Quantity::new(line.on_hand)?,
+            Action::Move { from, to },
+        )?;
+        let moved = work.apply(MovementId::new(), &movement).await?;
+        for reservation in moved.carried {
+            work.reserve_elsewhere(reservation).await?;
+        }
+        work.commit().await
+    }
+
+    pub async fn scan_serials(
+        &self,
+        org: OrganizationId,
+        order: OrderId,
+        request: &ScanRequest,
+    ) -> Result<()> {
+        let tx = self.begin(org).await?;
+        let (mut work, status) = Work::on_order(tx, org, order).await?;
+        work.owner.settings.check_scanner(request.scanned_by)?;
+        if status == OrderStatus::Issued {
+            return Err(ISSUED);
+        }
+        let (line, ordered): (i32, i64) =
+            sqlx::query_as("SELECT line, quantity FROM order_line WHERE id = $1 AND order_id = $2")
+                .bind(request.order_line_id.0)
+                .bind(order.0)
+                .fetch_optional(&mut *work.tx)
+                .await?
+                .ok_or(DbError::NotFound("order line"))?;
+        for serial in &request.serials {
+            let serial = clean_serial(serial)?;
+            sqlx::query(
+                "INSERT INTO serial
+                     (organization_id, stock_owner_id, serial, order_line_id, scanned_by)
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+            )
+            .bind(org.0)
+            .bind(work.owner.id.0)
+            .bind(&serial)
+            .bind(request.order_line_id.0)
+            .bind(match request.scanned_by {
+                Role::Operator => "operator",
+                Role::Admin => "admin",
+            })
+            .execute(&mut *work.tx)
+            .await?;
+            let used_by: Uuid = sqlx::query_scalar(
+                "SELECT order_line_id FROM serial WHERE stock_owner_id = $1 AND serial = $2",
+            )
+            .bind(work.owner.id.0)
+            .bind(&serial)
+            .fetch_one(&mut *work.tx)
+            .await?;
+            if used_by != request.order_line_id.0 {
+                return Err(DbError::Rule(Error::SerialUsed { serial }));
+            }
+        }
+        let serials: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM serial WHERE order_line_id = $1")
+                .bind(request.order_line_id.0)
+                .fetch_one(&mut *work.tx)
+                .await?;
+        if serials > ordered {
+            return Err(DbError::Rule(Error::SerialCount {
+                line,
+                issued: ordered,
+                serials,
+            }));
+        }
+        work.commit().await
+    }
+
+    /// Takes back a serial scanned by mistake.
+    pub async fn remove_serial(
+        &self,
+        org: OrganizationId,
+        order: OrderId,
+        serial: &str,
+    ) -> Result<()> {
+        let tx = self.begin(org).await?;
+        let (mut work, status) = Work::on_order(tx, org, order).await?;
+        if status == OrderStatus::Issued {
+            return Err(ISSUED);
+        }
+        let removed = sqlx::query(
+            "DELETE FROM serial WHERE stock_owner_id = $1 AND serial = $2
+               AND order_line_id IN (SELECT id FROM order_line WHERE order_id = $3)",
+        )
+        .bind(work.owner.id.0)
+        .bind(clean_serial(serial)?)
+        .bind(order.0)
+        .execute(&mut *work.tx)
+        .await?;
+        if removed.rows_affected() == 0 {
+            return Err(DbError::NotFound("serial number"));
+        }
+        work.commit().await
+    }
+
+    /// The picked goods leave the warehouse and the order is closed. Picked
+    /// goods that are not issued return to where they were taken from, and what
+    /// was never picked is free again.
+    pub async fn issue_order(
+        &self,
+        org: OrganizationId,
+        order: OrderId,
+        request: &IssueRequest,
+    ) -> Result<()> {
+        let payload = json!({ "issue": request, "order": order });
+        let Some((mut work, status)) = self.order_work(org, order, request.id, payload).await?
+        else {
+            return Ok(());
+        };
+        if status == OrderStatus::Issued {
+            return Err(ISSUED);
+        }
+        let lines: Vec<(Uuid, i32, i64, i64, i64)> = sqlx::query_as(
+            "SELECT id, line, quantity,
+                    (SELECT coalesce(sum(r.quantity), 0)::bigint FROM reservation r
+                     WHERE r.order_line_id = l.id AND r.picked_from_location_id IS NOT NULL),
+                    (SELECT count(*) FROM serial s WHERE s.order_line_id = l.id)
+             FROM order_line l WHERE order_id = $1 ORDER BY line",
+        )
+        .bind(order.0)
+        .fetch_all(&mut *work.tx)
+        .await?;
+
+        let mut asked = HashMap::new();
+        for line in request.lines.iter().flatten() {
+            if !lines.iter().any(|(id, ..)| *id == line.order_line_id.0) {
+                return Err(DbError::NotFound("order line"));
+            }
+            if line.quantity < 0 || asked.insert(line.order_line_id.0, line.quantity).is_some() {
+                return Err(DbError::Rule(Error::InvalidQuantity));
+            }
+        }
+        let mut left_to_issue = HashMap::new();
+        for (id, line, ordered, picked, serials) in lines {
+            let issued = match request.lines {
+                Some(_) => asked.get(&id).copied().unwrap_or(0),
+                None => picked,
+            };
+            if issued > picked {
+                return Err(DbError::Rule(Error::InsufficientStock {
+                    requested: issued,
+                    available: picked,
+                }));
+            }
+            work.owner
+                .settings
+                .check_issue(line, ordered, issued, serials)?;
+            left_to_issue.insert(id, issued);
+        }
+        if left_to_issue.values().all(|quantity| *quantity == 0) {
+            return Err(DbError::Rule(Error::NotPossible {
+                problem: "nothing to issue",
+            }));
+        }
+
+        for task in tasks(&mut work.tx, order).await? {
+            let reservation = ReservationId(task.id);
+            let left = left_to_issue.entry(task.order_line_id).or_default();
+            let issued = match task.picked_from_location_id {
+                Some(_) => task.quantity.min(*left),
+                None => 0,
+            };
+            *left -= issued;
+            if issued > 0 {
+                let from = LocationId(task.location_id);
+                let action = Action::Issue { from, reservation };
+                let item = task.item(work.owner.id);
+                let movement = Movement::new(item, Quantity::new(issued)?, action)?;
+                work.apply(MovementId::new(), &movement).await?;
+            }
+            if issued < task.quantity {
+                sqlx::query("DELETE FROM reservation WHERE id = $1")
+                    .bind(task.id)
+                    .execute(&mut *work.tx)
+                    .await?;
+                work.put_back(&task, task.quantity - issued).await?;
+            }
+        }
+        work.set_status(order, "issued").await?;
+        work.commit().await
+    }
+
+    pub async fn order(&self, org: OrganizationId, id: OrderId) -> Result<OrderView> {
+        let mut tx = self.begin(org).await?;
+        let head: Option<(Uuid, Uuid, String, String, NaiveDate, String)> = sqlx::query_as(
+            "SELECT warehouse_id, stock_owner_id, number, recipient, planned_date, status
+             FROM outbound_order WHERE id = $1",
+        )
+        .bind(id.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (warehouse, owner, number, recipient, planned_date, status) =
+            head.ok_or(DbError::NotFound("order"))?;
+        let lines = sqlx::query_as(
+            "SELECT l.id, l.line, l.material_id, m.code AS material_code, l.batch, l.quantity,
+                    (SELECT coalesce(sum(v.quantity), 0)::bigint FROM movement v
+                     WHERE v.order_line_id = l.id AND v.kind = 'issue') AS issued,
+                    ARRAY(SELECT s.serial FROM serial s
+                          WHERE s.order_line_id = l.id ORDER BY s.serial) AS serials
+             FROM order_line l
+             JOIN material m ON m.organization_id = l.organization_id AND m.id = l.material_id
+             WHERE l.order_id = $1 ORDER BY l.line",
+        )
+        .bind(id.0)
+        .fetch_all(&mut *tx)
+        .await?;
+        let reservations = sqlx::query_as(
+            "SELECT r.id, r.order_line_id, s.location_id, c.code AS location_code, s.hu, s.batch,
+                    s.expiry, r.quantity, r.picked_from_location_id IS NOT NULL AS picked
+             FROM reservation r
+             JOIN order_line l ON l.organization_id = r.organization_id AND l.id = r.order_line_id
+             JOIN stock s ON s.organization_id = r.organization_id AND s.id = r.stock_id
+             JOIN location c ON c.organization_id = s.organization_id AND c.id = s.location_id
+             WHERE l.order_id = $1
+             ORDER BY picked, c.code, l.line, s.hu, r.id",
+        )
+        .bind(id.0)
+        .fetch_all(&mut *tx)
+        .await?;
+        Ok(OrderView {
+            id,
+            warehouse_id: WarehouseId(warehouse),
+            stock_owner_id: StockOwnerId(owner),
+            number,
+            recipient,
+            planned_date,
+            status: parse_status(&status),
+            lines,
+            reservations,
+        })
+    }
+
+    async fn order_work(
+        &self,
+        org: OrganizationId,
+        order: OrderId,
+        request: Option<Uuid>,
+        payload: Value,
+    ) -> Result<Option<(Work, OrderStatus)>> {
+        match self.begin_once(org, request, payload).await? {
+            Some(tx) => Ok(Some(Work::on_order(tx, org, order).await?)),
+            None => Ok(None),
+        }
+    }
+}
+
+const ISSUED: DbError = DbError::Rule(Error::NotPossible {
+    problem: "this order is already issued",
+});
+
+fn parse_status(status: &str) -> OrderStatus {
+    match status {
+        "new" => OrderStatus::New,
+        "reserved" => OrderStatus::Reserved,
+        _ => OrderStatus::Issued,
+    }
+}
+
+/// An order's reservations, the oldest first.
+async fn tasks(tx: &mut PgConnection, order: OrderId) -> Result<Vec<Task>> {
+    Ok(sqlx::query_as(
+        "SELECT r.id, r.quantity, r.order_line_id, l.batch AS wanted_batch, r.stock_id,
+                s.location_id, s.material_id, s.hu, s.batch, s.expiry,
+                r.picked_from_location_id, r.picked_from_hu
+         FROM reservation r
+         JOIN order_line l ON l.organization_id = r.organization_id AND l.id = r.order_line_id
+         JOIN stock s ON s.organization_id = r.organization_id AND s.id = r.stock_id
+         WHERE l.order_id = $1 ORDER BY r.created_at, r.id",
+    )
+    .bind(order.0)
+    .fetch_all(tx)
+    .await?)
+}
+
+impl Work {
+    async fn on_order(
+        mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
+        org: OrganizationId,
+        order: OrderId,
+    ) -> Result<(Self, OrderStatus)> {
+        let (warehouse, owner): (Uuid, Uuid) =
+            sqlx::query_as("SELECT warehouse_id, stock_owner_id FROM outbound_order WHERE id = $1")
+                .bind(order.0)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(DbError::NotFound("order"))?;
+        let mut work = Self::start(tx, org, WarehouseId(warehouse), StockOwnerId(owner)).await?;
+        // Read only now, under the lock.
+        let status: String = sqlx::query_scalar("SELECT status FROM outbound_order WHERE id = $1")
+            .bind(order.0)
+            .fetch_one(&mut *work.tx)
+            .await?;
+        Ok((work, parse_status(&status)))
+    }
+
+    async fn set_status(&mut self, order: OrderId, status: &str) -> Result<()> {
+        sqlx::query("UPDATE outbound_order SET status = $2 WHERE id = $1")
+            .bind(order.0)
+            .bind(status)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
+    /// Today where the warehouse is.
+    fn today(&self) -> NaiveDate {
+        let zone = &self.warehouse.settings.time_zone;
+        Utc::now().with_timezone(zone).date_naive()
+    }
+
+    /// A reservation of this order that still waits to be picked.
+    async fn open_task(&mut self, order: OrderId, id: ReservationId) -> Result<Task> {
+        let task = tasks(&mut self.tx, order)
+            .await?
+            .into_iter()
+            .find(|task| task.id == id.0)
+            .ok_or(DbError::NotFound("reservation"))?;
+        if task.picked_from_location_id.is_some() {
+            return Err(DbError::Rule(Error::NotPossible {
+                problem: "these goods are already picked",
+            }));
+        }
+        Ok(task)
+    }
+
+    /// Reserves every line in full, or fails naming all lines that fall short.
+    async fn reserve_order(&mut self, order: OrderId) -> Result<()> {
+        let needs: Vec<Need> = sqlx::query_as(
+            "SELECT l.id, l.line, l.material_id, m.code AS material_code, l.batch, l.quantity
+             FROM order_line l
+             JOIN material m ON m.organization_id = l.organization_id AND m.id = l.material_id
+             WHERE l.order_id = $1 ORDER BY l.line",
+        )
+        .bind(order.0)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        let mut short = vec![];
+        for need in needs {
+            let (material, line) = (MaterialId(need.material_id), OrderLineId(need.id));
+            let plan = self
+                .find_goods(material, need.quantity, need.batch.as_deref())
+                .await?;
+            match plan {
+                Ok(plan) => {
+                    for (stock_id, quantity) in plan {
+                        self.insert_reservation(line, stock_id, quantity, None)
+                            .await?;
+                    }
+                }
+                Err(available) => short.push(Shortage {
+                    line: need.line,
+                    material: need.material_code,
+                    batch: need.batch,
+                    requested: need.quantity,
+                    available,
+                }),
+            }
+        }
+        if !short.is_empty() {
+            return Err(DbError::Rule(Error::NotEnoughStock { lines: short }));
+        }
+        self.set_status(order, "reserved").await
+    }
+
+    async fn reserve_elsewhere(&mut self, reservation: ReservationId) -> Result<()> {
+        let (stock_id, line, quantity, created_at): (Uuid, Uuid, i64, DateTime<Utc>) =
+            sqlx::query_as(
+                "DELETE FROM reservation WHERE id = $1
+                 RETURNING stock_id, order_line_id, quantity, created_at",
+            )
+            .bind(reservation.0)
+            .fetch_one(&mut *self.tx)
+            .await?;
+        let (material, batch): (Uuid, Option<String>) =
+            sqlx::query_as("SELECT material_id, batch FROM order_line WHERE id = $1")
+                .bind(line)
+                .fetch_one(&mut *self.tx)
+                .await?;
+        let plan = self
+            .find_goods(MaterialId(material), quantity, batch.as_deref())
+            .await?
+            .unwrap_or_else(|_| vec![(stock_id, quantity)]);
+        for (stock_id, quantity) in plan {
+            self.insert_reservation(OrderLineId(line), stock_id, quantity, Some(created_at))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Stock lines and pieces chosen by the owner's settings, or how many
+    /// suitable pieces there are when they are too few.
+    async fn find_goods(
+        &mut self,
+        material: MaterialId,
+        wanted: i64,
+        batch: Option<&str>,
+    ) -> Result<std::result::Result<Vec<(Uuid, i64)>, i64>> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            id: Uuid,
+            location_code: String,
+            hu: Option<String>,
+            batch: Option<String>,
+            expiry: Option<NaiveDate>,
+            quantity: i64,
+            reserved: i64,
+            alone: bool,
+        }
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT s.id, c.code AS location_code, s.hu, s.batch, s.expiry, s.quantity,
+                    (SELECT coalesce(sum(r.quantity), 0)::bigint FROM reservation r
+                     WHERE r.organization_id = s.organization_id AND r.stock_id = s.id) AS reserved,
+                    NOT EXISTS (SELECT FROM stock o
+                                WHERE o.organization_id = s.organization_id
+                                  AND o.stock_owner_id = s.stock_owner_id
+                                  AND o.hu = s.hu AND o.id <> s.id AND o.quantity > 0) AS alone
+             FROM stock s
+             JOIN location c ON c.organization_id = s.organization_id AND c.id = s.location_id
+             WHERE s.warehouse_id = $1 AND s.material_id = $2 AND s.quantity > 0",
+        )
+        .bind(self.warehouse.id.0)
+        .bind(material.0)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        let (ids, candidates): (Vec<Uuid>, Vec<Candidate>) = rows
+            .into_iter()
+            .map(|row| {
+                let place = self.warehouse.settings.resolve(&row.location_code).ok();
+                let candidate = Candidate {
+                    level: place.as_ref().and_then(|p| p.parts.as_ref()?.level),
+                    lost: place.is_some_and(|p| p.kind == LocationKind::Lost),
+                    location_code: row.location_code,
+                    whole_pallet: row.hu.is_some() && row.alone && row.reserved == 0,
+                    hu: row.hu,
+                    batch: row.batch,
+                    expiry: row.expiry,
+                    free: row.quantity - row.reserved,
+                };
+                (row.id, candidate)
+            })
+            .unzip();
+        let plan = self
+            .owner
+            .settings
+            .plan_picks(wanted, batch, self.today(), &candidates);
+        Ok(plan.map(|plan| plan.into_iter().map(|(i, take)| (ids[i], take)).collect()))
+    }
+
+    /// Returns picked goods to where they were taken from; onto their old
+    /// pallet, if it is still there. Goods never picked are where they belong.
+    async fn put_back(&mut self, task: &Task, quantity: i64) -> Result<()> {
+        let from = LocationId(task.location_id);
+        let Some(home) = task.picked_from_location_id.map(LocationId) else {
+            return Ok(());
+        };
+        if from == home {
+            return Ok(());
+        }
+        let pallet_at: Option<Uuid> = sqlx::query_scalar(
+            "SELECT location_id FROM stock
+             WHERE stock_owner_id = $1 AND hu = $2 AND quantity > 0 LIMIT 1",
+        )
+        .bind(self.owner.id.0)
+        .bind(&task.picked_from_hu)
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        let old_pallet = match pallet_at {
+            Some(place) if place != home.0 => None,
+            _ => task.picked_from_hu.as_deref(),
+        };
+        let action = Action::Move { from, to: home };
+        let movement = Movement::new(task.item(self.owner.id), Quantity::new(quantity)?, action)?
+            .onto(old_pallet.unwrap_or_default())?;
+        self.apply(MovementId::new(), &movement).await?;
+        Ok(())
+    }
+}
