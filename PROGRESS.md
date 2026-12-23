@@ -1,0 +1,31 @@
+# Progress
+
+What is done, which decisions were made and why, and what is left. The newest step is last.
+
+## Step 1: core
+
+Organizations, warehouses, stock owners, locations, materials, append-only ledger, REST API with a key per organization.
+
+- Stock owners belong to the organization, not to one warehouse, so an owner can keep goods in several warehouses.
+- Current stock is a table that only a database trigger writes, so it cannot drift from the ledger.
+
+## Step 2: outbound
+
+Orders, reserving by the owner's strategy, picking, "not here", serials, issue, corrections, whole pallets.
+
+- One issue closes the order. What was picked and not issued goes back.
+- FEFO comes before the pick strategy, and expired goods are never reserved.
+- "Both" for serial scanning means either the operator or an admin may scan.
+- One lock per stock owner while stock changes. Simple and safe; split it per material if a very busy owner has to wait.
+
+## Step 3: inbound
+
+Announced deliveries (typed, or read from CSV text or a paste), receiving in parts or all at once, serials per pallet, putaway list.
+
+- A file is sent as text (CSV or cells copied from a spreadsheet). Excel's own `.xlsx` is not read; saving as CSV or copying the cells works. Reversible: a reader for it would only have to produce the same rows.
+- Column headings are a setting per owner (`delivery_columns`), with English and Bulgarian names by default, and can be overridden for one import.
+- "1,200" is refused as a quantity, because it means 1200 in some countries and 1.2 in others.
+- Unknown materials are created with the name from the file, or with the code as name.
+- Who numbers pallets: `delivery` keeps the announced number, `generated` gives a new one (goods announced on one pallet stay together), `manual` makes the operator type it.
+- Goods nobody announced can be received too. They become a line with 0 announced, so the difference is visible.
+- Putaway uses the ordinary moves. The putaway list keeps every line of a mixed pallet until the pallet is empty, with the pieces left.

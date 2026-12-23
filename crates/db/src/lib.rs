@@ -1,6 +1,7 @@
 //! PostgreSQL storage. Every query runs inside [`Db::begin`], which tells the
 //! database whose data the transaction may touch.
 
+mod deliveries;
 mod orders;
 mod stock;
 mod work;
@@ -15,6 +16,7 @@ use stowra_domain::{
     Warehouse, WarehouseId, WarehouseSettings,
 };
 
+pub use deliveries::{DeliveryLineView, DeliveryView, PutawayRow, ReceiveLine, ReceiveRequest};
 pub use orders::{
     IssueLine, IssueRequest, LineView, NotHereRequest, OrderView, PickFrom, PickRequest,
     ReservationView, ScanRequest,
@@ -57,7 +59,7 @@ impl From<sqlx::Error> for DbError {
     }
 }
 
-pub type Result<T> = std::result::Result<T, DbError>;
+pub(crate) type Result<T> = std::result::Result<T, DbError>;
 
 #[derive(Clone)]
 pub struct Db {

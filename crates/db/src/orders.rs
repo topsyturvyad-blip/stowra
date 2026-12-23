@@ -331,23 +331,30 @@ impl Db {
         if status == OrderStatus::Issued {
             return Err(ISSUED);
         }
-        let (line, ordered): (i32, i64) =
-            sqlx::query_as("SELECT line, quantity FROM order_line WHERE id = $1 AND order_id = $2")
-                .bind(request.order_line_id.0)
-                .bind(order.0)
-                .fetch_optional(&mut *work.tx)
-                .await?
-                .ok_or(DbError::NotFound("order line"))?;
+        let (line, ordered, material): (i32, i64, Uuid) = sqlx::query_as(
+            "SELECT line, quantity, material_id FROM order_line WHERE id = $1 AND order_id = $2",
+        )
+        .bind(request.order_line_id.0)
+        .bind(order.0)
+        .fetch_optional(&mut *work.tx)
+        .await?
+        .ok_or(DbError::NotFound("order line"))?;
         for serial in &request.serials {
             let serial = clean_serial(serial)?;
-            sqlx::query(
-                "INSERT INTO serial
-                     (organization_id, stock_owner_id, serial, order_line_id, scanned_by)
-                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+            let taken = sqlx::query(
+                "INSERT INTO serial (organization_id, stock_owner_id, serial, material_id,
+                     order_line_id, scanned_by)
+                 VALUES ($1, $2, $3, $4, $5, $6)
+                 ON CONFLICT (organization_id, stock_owner_id, serial)
+                 DO UPDATE SET order_line_id = excluded.order_line_id,
+                               scanned_by = excluded.scanned_by
+                 WHERE serial.order_line_id IS NULL
+                   AND serial.material_id = excluded.material_id",
             )
             .bind(org.0)
             .bind(work.owner.id.0)
             .bind(&serial)
+            .bind(material)
             .bind(request.order_line_id.0)
             .bind(match request.scanned_by {
                 Role::Operator => "operator",
@@ -355,15 +362,24 @@ impl Db {
             })
             .execute(&mut *work.tx)
             .await?;
-            let used_by: Uuid = sqlx::query_scalar(
+            if taken.rows_affected() == 1 {
+                continue;
+            }
+            let used_by: Option<Uuid> = sqlx::query_scalar(
                 "SELECT order_line_id FROM serial WHERE stock_owner_id = $1 AND serial = $2",
             )
             .bind(work.owner.id.0)
             .bind(&serial)
             .fetch_one(&mut *work.tx)
             .await?;
-            if used_by != request.order_line_id.0 {
-                return Err(DbError::Rule(Error::SerialUsed { serial }));
+            match used_by {
+                Some(line) if line == request.order_line_id.0 => {}
+                Some(_) => return Err(DbError::Rule(Error::SerialUsed { serial })),
+                None => {
+                    return Err(DbError::Rule(Error::NotPossible {
+                        problem: "this serial number belongs to another material",
+                    }));
+                }
             }
         }
         let serials: i64 =
@@ -393,16 +409,24 @@ impl Db {
         if status == OrderStatus::Issued {
             return Err(ISSUED);
         }
-        let removed = sqlx::query(
+        // A serial number known from a delivery goes back to stock.
+        let mut removed = 0;
+        for sql in [
+            "UPDATE serial SET order_line_id = NULL, scanned_by = NULL
+             WHERE stock_owner_id = $1 AND serial = $2 AND received_at IS NOT NULL
+               AND order_line_id IN (SELECT id FROM order_line WHERE order_id = $3)",
             "DELETE FROM serial WHERE stock_owner_id = $1 AND serial = $2
                AND order_line_id IN (SELECT id FROM order_line WHERE order_id = $3)",
-        )
-        .bind(work.owner.id.0)
-        .bind(clean_serial(serial)?)
-        .bind(order.0)
-        .execute(&mut *work.tx)
-        .await?;
-        if removed.rows_affected() == 0 {
+        ] {
+            let done = sqlx::query(sql)
+                .bind(work.owner.id.0)
+                .bind(clean_serial(serial)?)
+                .bind(order.0)
+                .execute(&mut *work.tx)
+                .await?;
+            removed += done.rows_affected();
+        }
+        if removed == 0 {
             return Err(DbError::NotFound("serial number"));
         }
         work.commit().await

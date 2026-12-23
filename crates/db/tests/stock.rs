@@ -7,7 +7,7 @@ use stowra_domain::{
 };
 
 mod common;
-use common::Demo;
+use common::{Demo, announce, row};
 
 fn assert_short(result: Result<(), DbError>) {
     assert!(
@@ -181,6 +181,9 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     ours.receive(5).await;
     let order = ours.order("SO-1", None, 1).await.unwrap();
     ours.scan(&order, Role::Operator, &["S1"]).await.unwrap();
+    announce(&ours, "D-1", &[row("tv-1", "P1", 1, &[])])
+        .await
+        .unwrap();
     assert!(matches!(
         db.order(theirs.org, order.id).await,
         Err(DbError::NotFound(_))
@@ -196,7 +199,7 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     .fetch_all(&mut *tx)
     .await
     .unwrap();
-    assert!(tables.len() >= 12);
+    assert!(tables.len() >= 14);
     for (table, protected) in tables {
         assert!(protected, "{table} has no row level security");
         // Asks for the other organization by name; the database must refuse.

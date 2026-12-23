@@ -125,8 +125,8 @@ impl Work {
         sqlx::query(
             "INSERT INTO movement (organization_id, id, warehouse_id, kind, stock_owner_id,
                  material_id, hu, batch, expiry, from_location_id, to_location_id, quantity,
-                 order_line_id, reason, to_hu)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+                 order_line_id, reason, to_hu, delivery_line_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
         )
         .bind(self.org.0)
         .bind(id.0)
@@ -143,6 +143,7 @@ impl Work {
         .bind(order_line)
         .bind(reason)
         .bind(&to_hu)
+        .bind(movement.delivery_line_id.map(|id| id.0))
         .execute(&mut *self.tx)
         .await?;
 
@@ -192,7 +193,7 @@ impl Work {
     }
 
     /// The next number this owner has never used.
-    async fn new_pallet_number(&mut self) -> Result<String> {
+    pub async fn new_pallet_number(&mut self) -> Result<String> {
         loop {
             let hu: String = sqlx::query_scalar(
                 "UPDATE stock_owner SET last_pallet_number = last_pallet_number + 1

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stowra_domain::{
     Action, Item, LocationId, MaterialId, Movement, MovementId, OrganizationId, Quantity,
-    StockOwnerId, WarehouseId,
+    ReceivedOn, StockOwnerId, WarehouseId,
 };
 use uuid::Uuid;
 
@@ -67,10 +67,19 @@ impl Db {
             );
         };
         let mut work = Work::start(tx, org, warehouse, movement.item.stock_owner_id).await?;
+        let mut movement = movement.clone();
+        if let Action::Receipt { .. } = movement.action {
+            let typed = movement.item.hu.as_deref();
+            movement.item.hu = match work.owner.settings.received_on(None, typed)? {
+                ReceivedOn::Pallet(hu) => Some(hu),
+                ReceivedOn::NewPallet => Some(work.new_pallet_number().await?),
+                ReceivedOn::Loose => None,
+            };
+        }
         if movement.action.from().is_none() {
             work.owner.settings.check_received(&movement.item)?;
         }
-        let moved = work.apply(id, movement).await?;
+        let moved = work.apply(id, &movement).await?;
         work.commit().await?;
         Ok(moved.to_hu)
     }

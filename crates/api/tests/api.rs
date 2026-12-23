@@ -252,3 +252,60 @@ async fn an_order_from_import_to_issue(_: PgPoolOptions, options: PgConnectOptio
     assert_eq!(call(&app, key, &at, Value::Null).await, (200, json!([])));
     db.close().await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_delivery_from_paste_to_close(_: PgPoolOptions, options: PgConnectOptions) {
+    let db = Db::connect(options).await.unwrap();
+    let app = router(db.clone(), ADMIN);
+    let org = create(&app, ADMIN, "/v1/organizations", json!({"name": "Demo"})).await;
+    let key = org["api_key"].as_str().unwrap();
+    let other = create(&app, ADMIN, "/v1/organizations", json!({"name": "Other"})).await;
+    let other = other["api_key"].as_str().unwrap();
+    let warehouse = create(&app, key, "/v1/warehouses", json!({"name": "Main"})).await;
+    let in_warehouse = |what: &str| format!("/v1/warehouses/{}/{what}", id(&warehouse));
+    let dock = json!({"code": "RECEIVING"});
+    let dock = create(&app, key, &in_warehouse("locations"), dock).await;
+    let settings = json!({"pallet_number_source": "delivery",
+                          "delivery_columns": {"material": ["Teil"], "quantity": ["Menge"]}});
+    let owner = json!({"name": "Demo Shop", "settings": settings});
+    let owner = create(&app, key, "/v1/stock-owners", owner).await;
+
+    let table = "Teil\tMenge\tPallet\nlamp\t3\tP1\n";
+    let preview = format!("/v1/stock-owners/{}/delivery-preview", id(&owner));
+    let (status, rows) = call(&app, key, &preview, json!({"table": table})).await;
+    assert_eq!((status, &rows[0]["quantity"]), (200, &json!(3)));
+    let (status, error) = call(&app, key, &preview, json!({"table": "Teil\nx"})).await;
+    assert_eq!((status, &error["column"]), (422, &json!("quantity")));
+
+    let body = json!({"stock_owner_id": id(&owner), "number": "D-1", "table": table});
+    let deliveries = in_warehouse("deliveries");
+    let delivery = create(&app, key, &deliveries, body.clone()).await;
+    assert_eq!(delivery["lines"][0]["material_code"], "LAMP");
+    assert_eq!(call(&app, key, &deliveries, body).await.0, 200);
+
+    let path = format!("/v1/deliveries/{}", id(&delivery));
+    let receive = json!({"to_location_id": id(&dock)});
+    for (what, body) in [
+        ("", Value::Null),
+        ("/receive", receive.clone()),
+        ("/close", json!({})),
+    ] {
+        assert_eq!(
+            call(&app, other, &format!("{path}{what}"), body).await.0,
+            404
+        );
+    }
+    let (status, received) = call(&app, key, &format!("{path}/receive"), receive).await;
+    assert_eq!(
+        (status, &received["lines"][0]["received"]),
+        (200, &json!(3))
+    );
+    let (_, left) = call(&app, key, &in_warehouse("putaway"), Value::Null).await;
+    assert_eq!(
+        (&left[0]["hu"], &left[0]["left"]),
+        (&json!("P1"), &json!(3))
+    );
+    let (_, closed) = call(&app, key, &format!("{path}/close"), json!({})).await;
+    assert_eq!(closed["status"], "closed");
+    db.close().await;
+}

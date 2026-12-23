@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Item, text};
+use crate::{DeliveryColumns, Error, Item, text};
 
 /// How one stock owner's goods are handled. Omitted fields take their default;
 /// unknown fields are refused, so a typo never silently does nothing.
@@ -21,6 +21,7 @@ pub struct StockOwnerSettings {
     pub labels: bool,
     pub wrapping: bool,
     pub material_code: MaterialCodeRules,
+    pub delivery_columns: DeliveryColumns,
 }
 
 impl Default for StockOwnerSettings {
@@ -39,6 +40,7 @@ impl Default for StockOwnerSettings {
             labels: false,
             wrapping: false,
             material_code: MaterialCodeRules::default(),
+            delivery_columns: DeliveryColumns::default(),
         }
     }
 }

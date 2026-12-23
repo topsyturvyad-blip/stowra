@@ -2,11 +2,13 @@
 #![allow(dead_code)] // each test file uses its own part
 
 use chrono::NaiveDate;
-use stowra_db::{Db, DbError, OrderView, PickRequest, ReservationView, ScanRequest, StockFilter};
+use stowra_db::{
+    Db, DbError, DeliveryView, OrderView, PickRequest, ReservationView, ScanRequest, StockFilter,
+};
 use stowra_domain::{
-    Action, Item, Location, LocationId, Material, Movement, MovementId, NewOrderLine, Order,
-    OrderLineId, Organization, OrganizationId, Quantity, ReservationId, Role, StockOwner,
-    StockOwnerSettings, Warehouse, WarehouseId, WarehouseSettings,
+    Action, Delivery, Item, Location, LocationId, Material, Movement, MovementId, NewDeliveryLine,
+    NewOrderLine, Order, OrderLineId, Organization, OrganizationId, Quantity, ReservationId, Role,
+    StockOwner, StockOwnerSettings, Warehouse, WarehouseId, WarehouseSettings,
 };
 
 pub struct Demo {
@@ -18,6 +20,7 @@ pub struct Demo {
     pub b: LocationId,
     pub c: LocationId,
     pub shipping: LocationId,
+    pub receiving: LocationId,
     pub owner: StockOwner,
     pub item: Item,
 }
@@ -36,12 +39,18 @@ impl Demo {
         db.create_stock_owner(&owner).await.unwrap();
         let material = Material::new(&owner, "chair-1", "Chair").unwrap();
         db.create_material(&material).await.unwrap();
-        let places = ["A-01-00-1", "A-01-10-1", "A-01-20-1", "SHIPPING"]
-            .map(|code| Location::new(&warehouse, code).unwrap());
+        let places = [
+            "A-01-00-1",
+            "A-01-10-1",
+            "A-01-20-1",
+            "SHIPPING",
+            "RECEIVING",
+        ]
+        .map(|code| Location::new(&warehouse, code).unwrap());
         for place in &places {
             db.create_location(place).await.unwrap();
         }
-        let [a, b, c, shipping] = places.map(|place| place.id);
+        let [a, b, c, shipping, receiving] = places.map(|place| place.id);
         Self {
             db: db.clone(),
             org: org.id,
@@ -50,6 +59,7 @@ impl Demo {
             b,
             c,
             shipping,
+            receiving,
             item: Item::new(owner.id, material.id, "", "", None).unwrap(),
             owner,
         }
@@ -214,4 +224,24 @@ impl Demo {
         .unwrap();
         assert_eq!(wrong, 0, "stock and ledger disagree");
     }
+}
+
+pub fn row(material: &str, hu: &str, quantity: i64, serials: &[&str]) -> NewDeliveryLine {
+    NewDeliveryLine {
+        material: material.into(),
+        hu: Some(hu.into()),
+        quantity: Some(quantity),
+        serials: serials.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+pub async fn announce(
+    demo: &Demo,
+    number: &str,
+    rows: &[NewDeliveryLine],
+) -> Result<DeliveryView, DbError> {
+    let delivery = Delivery::new(demo.warehouse, &demo.owner, number, "", None, rows).unwrap();
+    let (id, _) = demo.db.import_delivery(demo.org, &delivery).await?;
+    demo.db.delivery(demo.org, id).await
 }

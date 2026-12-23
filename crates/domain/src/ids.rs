@@ -27,4 +27,6 @@ ids!(
     ReservationId,
     OrderId,
     OrderLineId,
+    DeliveryId,
+    DeliveryLineId,
 );

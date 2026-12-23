@@ -1,7 +1,9 @@
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, LocationId, MaterialId, OrderLineId, ReservationId, StockOwnerId, text};
+use crate::{
+    DeliveryLineId, Error, LocationId, MaterialId, OrderLineId, ReservationId, StockOwnerId, text,
+};
 
 /// What is standing on a location. Two pieces are the same stock only when all
 /// of this is equal.
@@ -62,6 +64,8 @@ pub struct Movement {
     /// Pallet to put the goods on; `None` leaves it to the owner's settings,
     /// see [`crate::StockOwnerSettings::arrive_on`].
     pub to_hu: Option<String>,
+    /// The announced line that a receipt belongs to.
+    pub delivery_line_id: Option<DeliveryLineId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -174,6 +178,7 @@ impl Movement {
             quantity,
             action,
             to_hu: None,
+            delivery_line_id: None,
         })
     }
 

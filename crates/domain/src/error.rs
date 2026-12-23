@@ -52,6 +52,10 @@ pub enum Error {
     SerialUsed { serial: String },
     #[error("this stock owner's serial numbers are scanned by somebody else")]
     WrongScanner,
+    #[error("row {row}: {problem}")]
+    BadRow { row: i32, problem: String },
+    #[error("found no column for the {column}")]
+    NoColumn { column: &'static str },
     #[error("{problem}")]
     NotPossible { problem: &'static str },
 }
