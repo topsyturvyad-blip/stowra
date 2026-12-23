@@ -84,6 +84,18 @@ pub enum Action {
         to: LocationId,
         reservation: ReservationId,
     },
+    /// Like a pick, but for a whole wave; still to be split by order.
+    Collect {
+        from: LocationId,
+        to: LocationId,
+        reservation: ReservationId,
+    },
+    /// Collected goods are put with the rest of their order.
+    Distribute {
+        from: LocationId,
+        to: LocationId,
+        reservation: ReservationId,
+    },
     /// Leaves the warehouse for an order.
     Issue {
         from: LocationId,
@@ -102,9 +114,11 @@ pub enum Action {
 impl Action {
     pub fn from(&self) -> Option<LocationId> {
         match *self {
-            Self::Move { from, .. } | Self::Pick { from, .. } | Self::Issue { from, .. } => {
-                Some(from)
-            }
+            Self::Move { from, .. }
+            | Self::Pick { from, .. }
+            | Self::Collect { from, .. }
+            | Self::Distribute { from, .. }
+            | Self::Issue { from, .. } => Some(from),
             Self::CorrectionDown { at, .. } => Some(at),
             Self::Receipt { .. } | Self::CorrectionUp { .. } => None,
         }
@@ -112,7 +126,11 @@ impl Action {
 
     pub fn to(&self) -> Option<LocationId> {
         match *self {
-            Self::Receipt { to } | Self::Move { to, .. } | Self::Pick { to, .. } => Some(to),
+            Self::Receipt { to }
+            | Self::Move { to, .. }
+            | Self::Pick { to, .. }
+            | Self::Collect { to, .. }
+            | Self::Distribute { to, .. } => Some(to),
             Self::CorrectionUp { at, .. } => Some(at),
             Self::Issue { .. } | Self::CorrectionDown { .. } => None,
         }
@@ -158,9 +176,6 @@ fn require(requested: i64, available: i64) -> Result<(), Error> {
 
 impl Movement {
     pub fn new(item: Item, quantity: Quantity, action: Action) -> Result<Self, Error> {
-        if action.from().is_some() && action.from() == action.to() {
-            return Err(Error::SameLocation);
-        }
         let clean = |field, value: String| text::required(field, &value);
         let action = match action {
             Action::CorrectionUp { at, reason } => Action::CorrectionUp {
@@ -188,7 +203,7 @@ impl Movement {
         Ok(self)
     }
 
-    /// Checks that `source` can give the goods, and returns how much of each
+    /// Checks that the goods go anywhere and that `source` can give the goods, and returns how much of each
     /// reservation leaves it: carried along to the destination, or fulfilled
     /// when the goods are issued.
     ///
@@ -197,6 +212,11 @@ impl Movement {
     /// - A pick or issue takes exactly the pieces of its reservation.
     /// - A correction down never takes promised pieces.
     pub fn leave(&self, source: &StockLine) -> Result<Vec<(ReservationId, i64)>, Error> {
+        let (from, to) = (self.action.from(), self.action.to());
+        let same_pallet = self.to_hu.is_none() || self.to_hu == self.item.hu;
+        if from.is_some() && from == to && same_pallet {
+            return Err(Error::SameLocation);
+        }
         let quantity = self.quantity.get();
         let free = source.free();
         match &self.action {
@@ -215,7 +235,10 @@ impl Movement {
                 }
                 Ok(shares)
             }
-            Action::Pick { reservation, .. } | Action::Issue { reservation, .. } => {
+            Action::Pick { reservation, .. }
+            | Action::Collect { reservation, .. }
+            | Action::Distribute { reservation, .. }
+            | Action::Issue { reservation, .. } => {
                 let own = source.reservations.iter().find(|r| r.id == *reservation);
                 require(quantity, own.map_or(0, |r| r.quantity))?;
                 Ok(vec![(*reservation, quantity)])
@@ -333,7 +356,7 @@ mod tests {
         let at = LocationId::new();
         let new = |action| Movement::new(item.clone(), Quantity(1), action);
         assert_eq!(
-            new(Action::Move { from: at, to: at }),
+            new(Action::Move { from: at, to: at }).and_then(|m| m.leave(&line(5, &[])).map(|_| m)),
             Err(Error::SameLocation)
         );
         assert_eq!(

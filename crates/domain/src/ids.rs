@@ -29,4 +29,5 @@ ids!(
     OrderLineId,
     DeliveryId,
     DeliveryLineId,
+    WaveId,
 );

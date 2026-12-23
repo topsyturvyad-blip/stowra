@@ -4,6 +4,7 @@
 mod deliveries;
 mod orders;
 mod stock;
+mod waves;
 mod work;
 
 use sqlx::{
@@ -18,10 +19,13 @@ use stowra_domain::{
 
 pub use deliveries::{DeliveryLineView, DeliveryView, PutawayRow, ReceiveLine, ReceiveRequest};
 pub use orders::{
-    IssueLine, IssueRequest, LineView, NotHereRequest, OrderView, PickFrom, PickRequest,
-    ReservationView, ScanRequest,
+    IssueLine, IssueRequest, LineView, NotHereRequest, OrderFilter, OrderSummary, OrderView,
+    PickFrom, PickRequest, ReservationView, ScanRequest,
 };
 pub use stock::{PalletMove, StockFilter, StockRow};
+pub use waves::{
+    CollectLine, CollectRequest, DistributeRequest, NewWave, ToDistribute, WaveOrder, WaveView,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {

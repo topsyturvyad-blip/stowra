@@ -1,7 +1,7 @@
 //! Runs on a real PostgreSQL; every test gets its own throw-away database.
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use stowra_db::{Db, DbError, PalletMove};
+use stowra_db::{Db, DbError, NewWave, PalletMove};
 use stowra_domain::{
     Action, BatchTracking, Error, MovementId, PalletUse, Role, SerialTracking, StockOwnerSettings,
 };
@@ -184,6 +184,14 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     announce(&ours, "D-1", &[row("tv-1", "P1", 1, &[])])
         .await
         .unwrap();
+    let wave = NewWave {
+        id: None,
+        stock_owner_id: ours.owner.id,
+        order_ids: vec![order.id],
+    };
+    db.create_wave(ours.org, ours.warehouse, &wave)
+        .await
+        .unwrap();
     assert!(matches!(
         db.order(theirs.org, order.id).await,
         Err(DbError::NotFound(_))
@@ -199,7 +207,7 @@ async fn organizations_are_isolated_by_the_database(_: PgPoolOptions, options: P
     .fetch_all(&mut *tx)
     .await
     .unwrap();
-    assert!(tables.len() >= 14);
+    assert!(tables.len() >= 15);
     for (table, protected) in tables {
         assert!(protected, "{table} has no row level security");
         // Asks for the other organization by name; the database must refuse.

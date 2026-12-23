@@ -131,16 +131,18 @@ impl Demo {
             batch: batch.map(Into::into),
             quantity,
         };
+        self.order_lines(number, &[line]).await
+    }
+
+    /// Each order number has its own recipient.
+    pub async fn order_lines(
+        &self,
+        number: &str,
+        lines: &[NewOrderLine],
+    ) -> Result<OrderView, DbError> {
+        let (wh, recipient) = (self.warehouse, format!("Client of {number}"));
         let date = NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
-        let order = Order::new(
-            self.warehouse,
-            &self.owner,
-            number,
-            "Demo Client",
-            date,
-            &[line],
-        )
-        .unwrap();
+        let order = Order::new(wh, &self.owner, number, &recipient, date, lines).unwrap();
         let (id, _) = self.db.import_order(self.org, &order).await?;
         self.db.order(self.org, id).await
     }

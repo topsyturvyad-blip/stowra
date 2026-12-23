@@ -2,7 +2,7 @@
 
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{delete, get, post},
 };
@@ -15,9 +15,13 @@ use crate::{Answer, App, Created, Json, auth::Tenant};
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
-        .route("/v1/warehouses/{id}/orders", post(import_order))
+        .route(
+            "/v1/warehouses/{id}/orders",
+            post(import_order).get(list_orders),
+        )
         .route("/v1/orders/{id}", get(get_order))
         .route("/v1/orders/{id}/release", post(release_order))
+        .route("/v1/orders/{id}/cancel", post(cancel_order))
         .route("/v1/orders/{id}/picks", post(pick))
         .route("/v1/orders/{id}/not-here", post(not_here))
         .route("/v1/orders/{id}/serials", post(scan_serials))
@@ -67,6 +71,24 @@ async fn get_order(
     State(app): State<App>,
     Path(order): Path<OrderId>,
 ) -> Answer<OrderView> {
+    Ok(axum::Json(app.db.order(org, order).await?))
+}
+
+async fn list_orders(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(warehouse): Path<WarehouseId>,
+    Query(filter): Query<OrderFilter>,
+) -> Answer<Vec<OrderSummary>> {
+    Ok(axum::Json(app.db.orders(org, warehouse, &filter).await?))
+}
+
+async fn cancel_order(
+    Tenant(org): Tenant,
+    State(app): State<App>,
+    Path(order): Path<OrderId>,
+) -> Answer<OrderView> {
+    app.db.cancel_order(org, order).await?;
     Ok(axum::Json(app.db.order(org, order).await?))
 }
 

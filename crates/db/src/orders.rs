@@ -11,7 +11,10 @@ use stowra_domain::{
 };
 use uuid::Uuid;
 
-use crate::{Db, DbError, Result, work::Work};
+use crate::{
+    Db, DbError, Result,
+    work::{Becomes, Work},
+};
 
 /// An operator confirms taking goods for a reservation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +110,30 @@ pub struct ReservationView {
     pub expiry: Option<NaiveDate>,
     pub quantity: i64,
     pub picked: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OrderFilter {
+    /// `new`, `reserved`, `issued` or `cancelled`.
+    pub status: Option<String>,
+    pub stock_owner_id: Option<StockOwnerId>,
+    /// The last order of the previous page.
+    pub before: Option<OrderId>,
+    /// 100 if omitted, 1000 at most.
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+pub struct OrderSummary {
+    pub id: Uuid,
+    pub stock_owner_id: Uuid,
+    pub number: String,
+    pub recipient: String,
+    pub planned_date: NaiveDate,
+    pub status: String,
+    pub wave_id: Option<Uuid>,
+    pub pieces: i64,
 }
 
 /// A reservation together with the goods it points at.
@@ -221,7 +248,7 @@ impl Db {
         match status {
             OrderStatus::New => work.reserve_order(order).await?,
             OrderStatus::Reserved => return Ok(()),
-            OrderStatus::Issued => return Err(ISSUED),
+            OrderStatus::Issued | OrderStatus::Cancelled => return Err(FINISHED),
         }
         work.commit().await
     }
@@ -268,7 +295,7 @@ impl Db {
                 }
                 // The promise moves to the goods in the operator's hands.
                 let moved = work
-                    .carry(reservation, quantity.get(), stock_id, None)
+                    .carry(reservation, quantity.get(), stock_id, Becomes::Same)
                     .await?;
                 reservation = moved.unwrap_or(reservation);
             }
@@ -328,8 +355,8 @@ impl Db {
         let tx = self.begin(org).await?;
         let (mut work, status) = Work::on_order(tx, org, order).await?;
         work.owner.settings.check_scanner(request.scanned_by)?;
-        if status == OrderStatus::Issued {
-            return Err(ISSUED);
+        if status.is_final() {
+            return Err(FINISHED);
         }
         let (line, ordered, material): (i32, i64, Uuid) = sqlx::query_as(
             "SELECT line, quantity, material_id FROM order_line WHERE id = $1 AND order_id = $2",
@@ -406,26 +433,12 @@ impl Db {
     ) -> Result<()> {
         let tx = self.begin(org).await?;
         let (mut work, status) = Work::on_order(tx, org, order).await?;
-        if status == OrderStatus::Issued {
-            return Err(ISSUED);
+        if status.is_final() {
+            return Err(FINISHED);
         }
-        // A serial number known from a delivery goes back to stock.
-        let mut removed = 0;
-        for sql in [
-            "UPDATE serial SET order_line_id = NULL, scanned_by = NULL
-             WHERE stock_owner_id = $1 AND serial = $2 AND received_at IS NOT NULL
-               AND order_line_id IN (SELECT id FROM order_line WHERE order_id = $3)",
-            "DELETE FROM serial WHERE stock_owner_id = $1 AND serial = $2
-               AND order_line_id IN (SELECT id FROM order_line WHERE order_id = $3)",
-        ] {
-            let done = sqlx::query(sql)
-                .bind(work.owner.id.0)
-                .bind(clean_serial(serial)?)
-                .bind(order.0)
-                .execute(&mut *work.tx)
-                .await?;
-            removed += done.rows_affected();
-        }
+        let removed = work
+            .free_serials(order, Some(clean_serial(serial)?))
+            .await?;
         if removed == 0 {
             return Err(DbError::NotFound("serial number"));
         }
@@ -446,8 +459,20 @@ impl Db {
         else {
             return Ok(());
         };
-        if status == OrderStatus::Issued {
-            return Err(ISSUED);
+        if status.is_final() {
+            return Err(FINISHED);
+        }
+        let in_open_wave: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM outbound_order o JOIN wave w ON w.id = o.wave_id
+                            WHERE o.id = $1 AND w.status = 'open')",
+        )
+        .bind(order.0)
+        .fetch_one(&mut *work.tx)
+        .await?;
+        if in_open_wave {
+            return Err(DbError::Rule(Error::NotPossible {
+                problem: "close the wave of this order first",
+            }));
         }
         let lines: Vec<(Uuid, i32, i64, i64, i64)> = sqlx::query_as(
             "SELECT id, line, quantity,
@@ -508,15 +533,63 @@ impl Db {
                 work.apply(MovementId::new(), &movement).await?;
             }
             if issued < task.quantity {
-                sqlx::query("DELETE FROM reservation WHERE id = $1")
-                    .bind(task.id)
-                    .execute(&mut *work.tx)
-                    .await?;
-                work.put_back(&task, task.quantity - issued).await?;
+                work.release(&task, task.quantity - issued).await?;
             }
         }
         work.set_status(order, "issued").await?;
         work.commit().await
+    }
+
+    /// Nothing of the order leaves: picked goods go back, reserved ones are
+    /// free, scanned serials can be sold again. Its number stays used.
+    pub async fn cancel_order(&self, org: OrganizationId, order: OrderId) -> Result<()> {
+        let tx = self.begin(org).await?;
+        let (mut work, status) = Work::on_order(tx, org, order).await?;
+        if status == OrderStatus::Cancelled {
+            return Ok(());
+        }
+        if status == OrderStatus::Issued {
+            return Err(FINISHED);
+        }
+        for task in tasks(&mut work.tx, order).await? {
+            work.release(&task, task.quantity).await?;
+        }
+        work.free_serials(order, None).await?;
+        sqlx::query("UPDATE outbound_order SET wave_id = NULL WHERE id = $1")
+            .bind(order.0)
+            .execute(&mut *work.tx)
+            .await?;
+        work.set_status(order, "cancelled").await?;
+        work.commit().await
+    }
+
+    /// Orders of a warehouse, the latest imported first.
+    pub async fn orders(
+        &self,
+        org: OrganizationId,
+        warehouse: WarehouseId,
+        filter: &OrderFilter,
+    ) -> Result<Vec<OrderSummary>> {
+        let mut tx = self.begin(org).await?;
+        Ok(sqlx::query_as(
+            "SELECT o.id, o.stock_owner_id, o.number, o.recipient, o.planned_date, o.status,
+                    o.wave_id,
+                    (SELECT coalesce(sum(l.quantity), 0)::bigint FROM order_line l
+                     WHERE l.organization_id = o.organization_id AND l.order_id = o.id) AS pieces
+             FROM outbound_order o
+             WHERE o.warehouse_id = $1
+               AND ($2::text IS NULL OR o.status = $2)
+               AND ($3::uuid IS NULL OR o.stock_owner_id = $3)
+               AND ($4::uuid IS NULL OR o.id < $4)
+             ORDER BY o.id DESC LIMIT $5",
+        )
+        .bind(warehouse.0)
+        .bind(&filter.status)
+        .bind(filter.stock_owner_id.map(|id| id.0))
+        .bind(filter.before.map(|id| id.0))
+        .bind(filter.limit.unwrap_or(100).clamp(1, 1000))
+        .fetch_all(&mut *tx)
+        .await?)
     }
 
     pub async fn order(&self, org: OrganizationId, id: OrderId) -> Result<OrderView> {
@@ -583,15 +656,16 @@ impl Db {
     }
 }
 
-const ISSUED: DbError = DbError::Rule(Error::NotPossible {
-    problem: "this order is already issued",
+const FINISHED: DbError = DbError::Rule(Error::NotPossible {
+    problem: "this order is already issued or cancelled",
 });
 
 fn parse_status(status: &str) -> OrderStatus {
     match status {
         "new" => OrderStatus::New,
         "reserved" => OrderStatus::Reserved,
-        _ => OrderStatus::Issued,
+        "issued" => OrderStatus::Issued,
+        _ => OrderStatus::Cancelled,
     }
 }
 
@@ -783,6 +857,40 @@ impl Work {
             .settings
             .plan_picks(wanted, batch, self.today(), &candidates);
         Ok(plan.map(|plan| plan.into_iter().map(|(i, take)| (ids[i], take)).collect()))
+    }
+
+    /// Unties scanned serials (all, or one) from an order. One known from a
+    /// delivery goes back to stock, any other is forgotten.
+    async fn free_serials(&mut self, order: OrderId, serial: Option<String>) -> Result<u64> {
+        let mut freed = 0;
+        for sql in [
+            "UPDATE serial SET order_line_id = NULL, scanned_by = NULL
+             WHERE stock_owner_id = $1 AND ($2::text IS NULL OR serial = $2)
+               AND received_at IS NOT NULL
+               AND order_line_id IN (SELECT id FROM order_line WHERE order_id = $3)",
+            "DELETE FROM serial
+             WHERE stock_owner_id = $1 AND ($2::text IS NULL OR serial = $2)
+               AND order_line_id IN (SELECT id FROM order_line WHERE order_id = $3)",
+        ] {
+            let done = sqlx::query(sql)
+                .bind(self.owner.id.0)
+                .bind(&serial)
+                .bind(order.0)
+                .execute(&mut *self.tx)
+                .await?;
+            freed += done.rows_affected();
+        }
+        Ok(freed)
+    }
+
+    /// Ends a reservation of which `quantity` is left, and puts the goods back
+    /// if they were picked.
+    async fn release(&mut self, task: &Task, quantity: i64) -> Result<()> {
+        sqlx::query("DELETE FROM reservation WHERE id = $1")
+            .bind(task.id)
+            .execute(&mut *self.tx)
+            .await?;
+        self.put_back(task, quantity).await
     }
 
     /// Returns picked goods to where they were taken from; onto their old

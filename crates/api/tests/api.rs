@@ -309,3 +309,66 @@ async fn a_delivery_from_paste_to_close(_: PgPoolOptions, options: PgConnectOpti
     assert_eq!(closed["status"], "closed");
     db.close().await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_wave_over_http(_: PgPoolOptions, options: PgConnectOptions) {
+    let db = Db::connect(options).await.unwrap();
+    let app = router(db.clone(), ADMIN);
+    let org = create(&app, ADMIN, "/v1/organizations", json!({"name": "Demo"})).await;
+    let key = org["api_key"].as_str().unwrap();
+    let other = create(&app, ADMIN, "/v1/organizations", json!({"name": "Other"})).await;
+    let other = other["api_key"].as_str().unwrap();
+    let warehouse = create(&app, key, "/v1/warehouses", json!({"name": "Main"})).await;
+    let in_warehouse = |what: &str| format!("/v1/warehouses/{}/{what}", id(&warehouse));
+    let owner = create(&app, key, "/v1/stock-owners", json!({"name": "Demo Shop"})).await;
+    let locations = in_warehouse("locations");
+    let rack = create(&app, key, &locations, json!({"code": "A-01-00-1"})).await;
+    let table = create(&app, key, &locations, json!({"code": "SHIPPING"})).await;
+    let materials = format!("/v1/stock-owners/{}/materials", id(&owner));
+    let lamp = json!({"code": "LAMP", "name": "Lamp"});
+    let lamp = create(&app, key, &materials, lamp).await;
+    let receipt = json!({"stock_owner_id": id(&owner), "material_id": id(&lamp),
+                         "to_location_id": id(&rack), "quantity": 5});
+    create(&app, key, &in_warehouse("receipts"), receipt).await;
+    let mut orders = vec![];
+    for number in ["SO-1", "SO-2"] {
+        let order = json!({"stock_owner_id": id(&owner), "number": number, "recipient": number,
+            "planned_date": "2030-01-01", "lines": [{"material": "lamp", "quantity": 2}]});
+        orders.push(create(&app, key, &in_warehouse("orders"), order).await["id"].clone());
+    }
+    let list = in_warehouse("orders?status=reserved&limit=1");
+    let (status, page) = call(&app, key, &list, Value::Null).await;
+    assert_eq!((status, &page[0]["number"]), (200, &json!("SO-2")));
+
+    let wave = json!({"stock_owner_id": id(&owner), "order_ids": orders});
+    let wave = create(&app, key, &in_warehouse("waves"), wave).await;
+    let path = format!("/v1/waves/{}", id(&wave));
+    let collect = json!({"from_location_id": id(&rack), "material_id": id(&lamp), "quantity": 4,
+                         "to_location_id": id(&table)});
+    for (what, body) in [
+        ("", Value::Null),
+        ("/collect", collect.clone()),
+        ("/close", json!({})),
+    ] {
+        assert_eq!(
+            call(&app, other, &format!("{path}{what}"), body).await.0,
+            404
+        );
+    }
+    let (_, mut wave) = call(&app, key, &format!("{path}/collect"), collect).await;
+    for part in wave["to_distribute"].as_array().unwrap().clone() {
+        let body = json!({"reservation_id": part["reservation_id"], "quantity": 2,
+                          "to_location_id": id(&table), "to_hu": part["order_number"]});
+        let (status, after) = call(&app, key, &format!("{path}/distribute"), body).await;
+        assert_eq!(status, 200, "{after}");
+        wave = after;
+    }
+    assert_eq!(wave["to_distribute"], json!([]));
+    let (_, wave) = call(&app, key, &format!("{path}/close"), json!({})).await;
+    assert_eq!(wave["status"], "closed");
+    let cancel = format!("/v1/orders/{}/cancel", orders[0].as_str().unwrap());
+    assert_eq!(call(&app, other, &cancel, json!({})).await.0, 404);
+    let (status, order) = call(&app, key, &cancel, json!({})).await;
+    assert_eq!((status, &order["status"]), (200, &json!("cancelled")));
+    db.close().await;
+}

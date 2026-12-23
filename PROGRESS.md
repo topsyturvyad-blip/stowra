@@ -29,3 +29,13 @@ Announced deliveries (typed, or read from CSV text or a paste), receiving in par
 - Who numbers pallets: `delivery` keeps the announced number, `generated` gives a new one (goods announced on one pallet stay together), `manual` makes the operator type it.
 - Goods nobody announced can be received too. They become a line with 0 announced, so the difference is visible.
 - Putaway uses the ordinary moves. The putaway list keeps every line of a mixed pallet until the pallet is empty, with the pieces left.
+
+## Step 4: waves
+
+Several orders with different recipients collected together, split by order, wave closed, orders issued in full or in part. Also cancelling an order and listing orders, which waves need.
+
+- A wave belongs to one stock owner, because everything that changes stock takes that owner's lock and settings. Several owners means several waves.
+- If less is collected than needed, the earliest planned orders are served first.
+- A whole pallet collected for many orders stays whole; a part of one goes on a single new pallet.
+- A wave closes only when everything collected is distributed, and its orders are issued only after that. Uncollected goods stay reserved and can still be picked per order.
+- A cancelled order keeps its number, so importing that number again is still skipped.

@@ -27,8 +27,16 @@ pub(crate) struct Moved {
     pub carried: Vec<ReservationId>,
 }
 
-/// Where picked goods came from.
-pub(crate) type Origin<'a> = (LocationId, Option<&'a str>);
+/// What happens to a reservation when its goods go somewhere. Picked goods
+/// remember the location and pallet they came from.
+#[derive(Clone, Copy)]
+pub(crate) enum Becomes<'a> {
+    Same,
+    Picked(LocationId, Option<&'a str>),
+    /// Picked, but still mixed with the rest of the wave.
+    Collected(LocationId, Option<&'a str>),
+    Distributed,
+}
 
 impl Db {
     /// Begins a transaction for a request with this id. `None` means that the
@@ -111,6 +119,8 @@ impl Work {
             Action::Receipt { .. } => ("receipt", None, None),
             Action::Move { .. } => ("move", None, None),
             Action::Pick { reservation, .. } => ("pick", Some(reservation), None),
+            Action::Collect { reservation, .. } => ("collect", Some(reservation), None),
+            Action::Distribute { reservation, .. } => ("distribute", Some(reservation), None),
             Action::Issue { reservation, .. } => ("issue", Some(reservation), None),
             Action::CorrectionUp { reason, .. } | Action::CorrectionDown { reason, .. } => {
                 ("correction", None, Some(reason))
@@ -159,13 +169,16 @@ impl Work {
                 }
                 None => None,
             };
-            let origin = match &movement.action {
-                Action::Pick { from, .. } => Some((*from, item.hu.as_deref())),
-                _ => None,
+            let origin = item.hu.as_deref();
+            let becomes = match &movement.action {
+                Action::Pick { from, .. } => Becomes::Picked(*from, origin),
+                Action::Collect { from, .. } => Becomes::Collected(*from, origin),
+                Action::Distribute { .. } => Becomes::Distributed,
+                _ => Becomes::Same,
             };
             for (reservation, quantity) in leaving {
                 carried.extend(
-                    self.carry(reservation, quantity, destination, origin)
+                    self.carry(reservation, quantity, destination, becomes)
                         .await?,
                 );
             }
@@ -173,7 +186,8 @@ impl Work {
         Ok(Moved { to_hu, carried })
     }
 
-    async fn arrive_on(&mut self, movement: &Movement) -> Result<Option<String>> {
+    /// The pallet these goods will arrive on.
+    pub async fn arrive_on(&mut self, movement: &Movement) -> Result<Option<String>> {
         let hu = movement.item.hu.as_deref();
         let on_pallet: i64 = sqlx::query_scalar(
             "SELECT coalesce(sum(quantity), 0)::bigint FROM stock
@@ -289,22 +303,29 @@ impl Work {
 
     /// Takes `quantity` off a reservation and puts it on the `destination`
     /// stock line; without a destination the goods have left and it is
-    /// fulfilled. `origin` marks the goods as picked.
+    /// fulfilled.
     pub async fn carry(
         &mut self,
         reservation: ReservationId,
         quantity: i64,
         destination: Option<Uuid>,
-        origin: Option<Origin<'_>>,
+        becomes: Becomes<'_>,
     ) -> Result<Option<ReservationId>> {
+        let (origin, distributed) = match becomes {
+            Becomes::Same => (None, None),
+            Becomes::Picked(from, hu) => (Some((from, hu)), Some(true)),
+            Becomes::Collected(from, hu) => (Some((from, hu)), Some(false)),
+            Becomes::Distributed => (None, Some(true)),
+        };
         let carried = destination.map(|_| ReservationId::new());
         if let Some(new) = carried {
             sqlx::query(
                 "INSERT INTO reservation (organization_id, id, stock_id, order_line_id, quantity,
-                     created_at, picked_from_location_id, picked_from_hu)
+                     created_at, picked_from_location_id, picked_from_hu, distributed)
                  SELECT organization_id, $2, $3, order_line_id, $4, created_at,
                         coalesce($5, picked_from_location_id),
-                        CASE WHEN $5 IS NULL THEN picked_from_hu ELSE $6 END
+                        CASE WHEN $5 IS NULL THEN picked_from_hu ELSE $6 END,
+                        coalesce($7, distributed)
                  FROM reservation WHERE id = $1",
             )
             .bind(reservation.0)
@@ -313,6 +334,7 @@ impl Work {
             .bind(quantity)
             .bind(origin.map(|(location, _)| location.0))
             .bind(origin.and_then(|(_, hu)| hu))
+            .bind(distributed)
             .execute(&mut *self.tx)
             .await?;
         }

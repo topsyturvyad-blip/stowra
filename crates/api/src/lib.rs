@@ -6,6 +6,7 @@ mod error;
 mod masters;
 mod orders;
 mod stock;
+mod waves;
 
 use axum::{
     Router,
@@ -44,6 +45,7 @@ pub fn router(db: Db, admin_token: &str) -> Router {
         .merge(masters::routes())
         .merge(orders::routes())
         .merge(stock::routes())
+        .merge(waves::routes())
         .with_state(App {
             db,
             admin_token: admin_token.to_owned(),

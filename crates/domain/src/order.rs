@@ -80,6 +80,14 @@ pub enum OrderStatus {
     Reserved,
     /// The goods have left; the order is closed.
     Issued,
+    Cancelled,
+}
+
+impl OrderStatus {
+    /// Nothing more can happen to the order.
+    pub fn is_final(self) -> bool {
+        matches!(self, Self::Issued | Self::Cancelled)
+    }
 }
 
 /// Who is scanning serial numbers.
